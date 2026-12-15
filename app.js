@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=22';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=23';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-15 · v22';
+const VERSION = '2026-12-15 · v23';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -281,8 +281,7 @@ function statusPill(d) {
   if (d.matchesStatement) {
     return `<span class="pill ok"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg>Cuadra con el estado de cuenta</span>`;
   }
-  const [, end] = d.range;
-  return `<span class="pill info">Provisional hasta el estado del ${esc(shortDate(end))}</span>`;
+  return ''; // she no longer attaches statements, so no "Provisional" label
 }
 
 function syncLine(d) {
@@ -972,6 +971,31 @@ const plans = loadPlans();
 const savePlans = () => save(PLANS_KEY, JSON.stringify(plans));
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 const CASA_FROM = '2027-01'; // the first month with a house
+
+// Starting lines for the house, added once and only where a line with that name is missing,
+// so nothing she already wrote changes. Amounts other than the rent are estimates she edits.
+const CASA_SEED_KEY = 'mg-casa-seed-v1';
+const CASA_SEED = [
+  ['Alquiler', 'USD', 1500],
+  ['Luz', 'CRC', 60000],
+  ['Agua', 'CRC', 15000],
+  ['Internet', 'CRC', 30000],
+  ['Súper', 'CRC', 250000],
+  ['Gas', 'CRC', 12000],
+  ['Limpieza y artículos de casa', 'CRC', 30000],
+  ['Mantenimiento y arreglos', 'CRC', 25000],
+];
+(function seedCasa() {
+  if (load(CASA_SEED_KEY)) return;
+  const norm = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const have = new Set(plans.casa.items.map((it) => norm(it.name)));
+  for (const [name, currency, amount] of CASA_SEED) {
+    if (have.has(norm(name))) continue;
+    plans.casa.items.push({ id: newId(), name, currency, match: '', amounts: { [CASA_FROM]: amount * 100 } });
+  }
+  savePlans();
+  save(CASA_SEED_KEY, '1');
+})();
 const casaOpen = (cycle) => cycle >= CASA_FROM && !familyMode();
 
 /** The month (cycle) a date falls in, by the card's cut day: the same rule as purchases. */
