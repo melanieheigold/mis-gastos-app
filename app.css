@@ -328,3 +328,18 @@ input[type="date"].field::-webkit-date-and-time-value { text-align: left; }
 .trip-box .link-btn { align-self: center; }
 .seg-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .seg-row .pick { justify-content: center; text-align: center; font-weight: 600; }
+
+/* v22: trips in Presupuesto, pending bills, Casa 2027 */
+.quad { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+button.item > span.quad { display: grid; }
+.quad > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.quad small { font-size: 11px; line-height: 13px; font-weight: 500; color: var(--muted); }
+@media (max-width: 370px) { .quad { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 8px; } }
+/* spent in full colour, still to pay lighter beside it */
+.bar.stacked { position: relative; }
+.bar.stacked > i { opacity: 0.4; }
+.bar.stacked > b { position: absolute; left: 0; top: 0; bottom: 0; border-radius: inherit; background: var(--accent); }
+.bar.stacked.over > b { background: var(--over); }
+.trip-month { line-height: 18px; }
+.mov.paid .mov-name { color: var(--muted); }
+.screen > .seg-row { margin-top: -8px; }

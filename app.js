@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=21';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=22';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-11-22 · v21';
+const VERSION = '2026-12-15 · v22';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -14,7 +14,7 @@ const TABS = ['inicio', 'movimientos', 'presupuesto', 'viajes', 'recurrentes'];
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const DIAS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
-const state = { open: new Set(), tab: 'inicio', cycle: null, current: null, data: null, error: null, loading: false, offline: false, edit: null, saving: false, toast: '', pending: 0, filter: '', catFilter: null, picking: false, form: null, query: '', prev: null, syncing: false, trip: null, tripEdit: null };
+const state = { open: new Set(), tab: 'inicio', cycle: null, current: null, data: null, error: null, loading: false, offline: false, edit: null, saving: false, toast: '', pending: 0, filter: '', catFilter: null, picking: false, form: null, query: '', prev: null, syncing: false, trip: null, tripEdit: null, billEdit: null, scope: 'personal' };
 const $screen = document.getElementById('screen');
 
 // ---------- storage (Safari private mode can throw) ----------
@@ -351,13 +351,18 @@ function goalBlock(d) {
   const short = g.crc - s.teSobra; // > 0: the month does not cover the goal
   const running = d.cycle === state.current;
   const covered = Math.max(0, Math.min(100, Math.round((Math.max(0, s.teSobra) / g.crc) * 100)));
+  // said plainly: the number above already leaves the savings out, so "vas bien" alone read as a promise
   const status = short <= 0
-    ? (running ? 'Vas bien' : 'La cumpliste')
-    : (running ? `Te faltan ${crc(short)}` : `Te faltaron ${crc(short)}`);
+    ? (running ? 'Ya está apartado' : 'Lo cumpliste')
+    : (running ? `Alcanza para ${crc(Math.max(0, s.teSobra))}` : `Te faltaron ${crc(short)}`);
+  const explain = short <= 0
+    ? (running ? `El número de arriba ya descuenta los ${label}: es lo que podés gastar sin tocar el ahorro.` : '')
+    : (running ? `Con lo que ya gastaste, te faltan ${crc(short)} para apartar los ${label} completos. Por eso el número de arriba sale en negativo.` : '');
   return `
     <div class="goal">
-      <div class="small"><span>Meta de ahorro: <b>${label}</b></span><span class="${short > 0 ? 'over-text' : 'good-text'}">${status}</span></div>
-      <div class="bar ${short > 0 ? 'over' : 'good'}" role="img" aria-label="${esc(`Meta de ahorro cubierta al ${covered}%`)}"><i style="width:${Math.max(2, covered)}%"></i></div>
+      <div class="small"><span>Ahorro del mes: <b>${label}</b></span><span class="${short > 0 ? 'over-text' : 'good-text'}">${status}</span></div>
+      <div class="bar ${short > 0 ? 'over' : 'good'}" role="img" aria-label="${esc(`Ahorro apartado al ${covered}%`)}"><i style="width:${Math.max(2, covered)}%"></i></div>
+      ${explain ? `<div class="note">${esc(explain)}</div>` : ''}
     </div>`;
 }
 
@@ -444,7 +449,7 @@ function inicio(d) {
     rows.push(`<div class="row"><span>Dólares <span class="note">${usd(s.spend.USD)}${rate ? ` × ${(rate / 100).toLocaleString('en-US')}` : ''}</span></span><b>${s.usdInCrc === null ? '—' : crc(-s.usdInCrc)}</b></div>`);
   }
 
-  if (hasGoal) rows.push(`<div class="row"><span>Meta de ahorro${s.savings.currency === 'USD' ? ` <span class="note">${usd(s.savings.minor)}</span>` : ''}</span><b>${crc(-s.savings.crc)}</b></div>`);
+  if (hasGoal) rows.push(`<div class="row"><span>Ahorro apartado${s.savings.currency === 'USD' ? ` <span class="note">${usd(s.savings.minor)}</span>` : ''}</span><b>${crc(-s.savings.crc)}</b></div>`);
 
   // where it went: every category (so the rows add up to the total), tap for subcategories
   const groups = new Map();
@@ -483,7 +488,7 @@ function inicio(d) {
   return `
     ${header(cap(monthName(d.cycle)), `Ciclo ${shortDate(d.range[0])} – ${shortDate(d.range[1])}`)}
     <section class="card pad" aria-label="Te sobra">
-      <div><div class="hero-label">${hasGoal ? 'Te sobra para gastar, ya apartado el ahorro' : 'Te sobra este mes'}</div>${hero}</div>
+      <div><div class="hero-label">${hasGoal ? 'Podés gastar, sin tocar tu ahorro' : 'Te sobra este mes'}</div>${hero}</div>
       ${paceBlock(d)}
       ${goalBlock(d)}
       ${statusPill(d)}
@@ -805,10 +810,11 @@ function viajes(d) {
 
 function tripDetail(d, t) {
   const when = tripWhen(t);
-  const left = t.budget - t.spent;
+  const plan = tripPlan(t, d.summary.rate);
+  const left = plan.left;
   const hero = t.budget > 0
     ? `<div class="hero-label">${left < 0 ? 'Te pasaste del presupuesto del viaje' : 'Te queda para el viaje'}</div><div class="hero ${left < 0 ? 'neg' : ''}">${esc(tripMoney(Math.abs(left), t.currency))}</div>`
-    : `<div class="hero-label">Llevás gastado en el viaje</div><div class="hero">${esc(tripMoney(t.spent, t.currency))}</div>`;
+    : `<div class="hero-label">Llevás gastado en el viaje</div><div class="hero">${esc(tripMoney(plan.spent, t.currency))}</div>`;
   let pace = '';
   if (when.phase === 'during' && t.budget > 0 && left > 0) {
     pace = `<div class="pace-line">${when.daysLeft === 1 ? 'Es el último día' : `Te quedan ${when.daysLeft} días`} · <b>${esc(tripMoney(Math.round(left / when.daysLeft), t.currency))}</b> por día</div>`;
@@ -843,12 +849,17 @@ function tripDetail(d, t) {
       <div class="sep"></div>
       <div style="display:flex;flex-direction:column;gap:12px">
         ${t.budget > 0 ? `<div class="row"><span>Presupuesto</span><b>${esc(tripMoney(t.budget, t.currency))}</b></div>` : ''}
-        <div class="row"><span>Gastado</span><b>${esc(tripMoney(t.spent, t.currency))}</b></div>
+        <div class="row"><span>Gastado</span><b>${esc(tripMoney(plan.spent, t.currency))}</b></div>
+        ${plan.pending ? `<div class="row"><span>Pendiente de pagar</span><b>${esc(tripMoney(plan.pending, t.currency))}</b></div>` : ''}
+        ${t.budget > 0 ? `<div class="row"><span>Restante</span><b class="${left < 0 ? 'over-text' : ''}">${esc(tripMoney(left, t.currency))}</b></div>` : ''}
       </div>
+      ${plan.paidApart ? `<div class="note">Gastado incluye ${esc(tripMoney(plan.paidApart, t.currency))} pagado fuera de la tarjeta.</div>` : ''}
+      ${plan.pending > plan.pendingNew ? `<div class="note">${esc(tripMoney(plan.pending - plan.pendingNew, t.currency))} de lo pendiente ya está en Gastado: no se resta otra vez.</div>` : ''}
       ${t.unconverted ? `<div class="note">${t.unconverted === 1 ? 'Falta sumar 1 compra' : `Faltan sumar ${t.unconverted} compras`} en otra moneda: ese mes no tiene tipo de cambio.</div>` : ''}
       <button type="button" class="link-btn" data-act="edit-trip" data-id="${esc(t.id)}">Cambiar fechas o presupuesto</button>
     </section>
     ${parts ? `<section class="section"><div class="section-head"><h2>Por parte</h2></div><div class="card">${parts}</div></section>` : ''}
+    ${tripPlanSections(t)}
     <section class="section">
       <div class="section-head"><h2>Compras del viaje</h2><span class="note">${t.entries.length}</span></div>
       <div class="card">${rows || '<div class="item note" style="line-height:20px">Todavía no hay compras. Las que hagás fuera de Costa Rica en esas fechas entran solas.</div>'}</div>
@@ -944,7 +955,132 @@ async function saveTripChoice(id, name, tripId, part) {
   }
 }
 
-function presupuesto(d) {
+// ---------- planes: lo que BAC no sabe (pendientes de viaje, apartados, Casa 2027) ----------
+// Bills still to pay, money set aside for a trip, and the house budget are not purchases, so
+// the engine does not keep them yet. They live on this phone, next to the engine's data, and
+// never change a purchase: a trip or the house only point at transactions by their id.
+
+const PLANS_KEY = 'mg-plans-v1';
+function loadPlans() {
+  try {
+    const p = JSON.parse(load(PLANS_KEY) || 'null');
+    if (p && p.v === 1) return { v: 1, bills: p.bills || [], reserves: p.reserves || [], casa: { items: (p.casa && p.casa.items) || [] } };
+  } catch { /* a damaged copy starts empty rather than breaking the app */ }
+  return { v: 1, bills: [], reserves: [], casa: { items: [] } };
+}
+const plans = loadPlans();
+const savePlans = () => save(PLANS_KEY, JSON.stringify(plans));
+const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+const CASA_FROM = '2027-01'; // the first month with a house
+const casaOpen = (cycle) => cycle >= CASA_FROM && !familyMode();
+
+/** The month (cycle) a date falls in, by the card's cut day: the same rule as purchases. */
+function cycleOf(iso) {
+  const day = Number(iso.slice(8, 10));
+  const ym = iso.slice(0, 7);
+  return day > cutDay() ? addMonths(ym, 1) : ym;
+}
+
+/** An amount in another currency, at the month's rate; null when there is no rate. */
+function convert(minor, from, to, rate) {
+  if (from === to) return minor;
+  if (!rate) return null;
+  return from === 'USD' ? Math.round((minor * rate) / 100) : Math.round((minor * 100) / rate);
+}
+
+/**
+ * Trips with their purchases are the same in every month's copy; the one of the month we
+ * are in is the freshest, so other months borrow it when the phone has it.
+ */
+function freshTrips(d) {
+  if (d.cycle === state.current) return tripsOf(d);
+  try {
+    const cur = JSON.parse(load(CACHE_KEY + state.current) || 'null');
+    if (cur && cur.trips) return cur.trips;
+  } catch { /* fall back to this month's copy */ }
+  return tripsOf(d);
+}
+
+const billsOf = (owner) => plans.bills.filter((b) => b.owner === owner);
+const billCycle = (b) => (b.due ? cycleOf(b.due) : null);
+
+/**
+ * One trip's whole picture, in the trip's currency. Spent is the engine's own sum of the
+ * trip's purchases (each counted once, in its month). A bill linked to one of those
+ * purchases is already inside "gastado", so it shows as pending but is not taken away again.
+ */
+function tripPlan(t, rate) {
+  const ids = new Set(t.entries.map((e) => e.id));
+  const bills = billsOf(`trip:${t.id}`);
+  let pending = 0, pendingNew = 0, paidApart = 0, unconverted = 0;
+  for (const b of bills) {
+    const v = convert(b.minor, b.currency, t.currency, rate);
+    if (v === null) { unconverted += 1; continue; }
+    const counted = b.link && ids.has(b.link);
+    if (!b.paid) { pending += v; if (!counted) pendingNew += v; }
+    else if (!b.link) paidApart += v; // paid outside the card: never a purchase, so it is added here once
+  }
+  const spent = t.spent + paidApart;
+  const reserved = plans.reserves.filter((r) => r.trip === t.id).reduce((n, r) => n + r.minor, 0);
+  return { bills, pending, pendingNew, paidApart, spent, left: t.budget - spent - pendingNew, reserved, unconverted, ids };
+}
+
+/** What a trip means for one month: its purchases recorded in that month, bills due then, money set aside then. */
+function tripMonth(t, d, plan) {
+  const inMonth = new Map(d.entries.filter((e) => e.kind === 'spend').map((e) => [e.id, e]));
+  const spent = t.entries.filter((e) => inMonth.has(e.id) && e.value !== null && e.value !== undefined).reduce((n, e) => n + e.value, 0);
+  const n = t.entries.filter((e) => inMonth.has(e.id)).length;
+  const due = plan.bills.filter((b) => !b.paid && billCycle(b) && (billCycle(b) === d.cycle || (billCycle(b) < d.cycle && d.cycle === state.current)));
+  const dueNew = due.filter((b) => !(b.link && plan.ids.has(b.link)));
+  const sum = (list) => list.reduce((x, b) => x + (convert(b.minor, b.currency, t.currency, d.summary.rate) || 0), 0);
+  const reserved = plans.reserves.filter((r) => r.trip === t.id && r.cycle === d.cycle).reduce((x, r) => x + r.minor, 0);
+  return { spent, n, due: sum(due), dueNew: sum(dueNew), overdue: due.some((b) => billCycle(b) < d.cycle), reserved };
+}
+
+/**
+ * The trips worth showing in a month: the ones with purchases, bills or money set aside in it,
+ * the ones whose dates touch it, and, in the month we are in, the ones still to come.
+ * A past trip with nothing in the month stays out: unused budget never reserves money.
+ */
+function tripsForMonth(d) {
+  const today = todayIso();
+  return freshTrips(d).map((t) => {
+    const plan = tripPlan(t, d.summary.rate);
+    const month = tripMonth(t, d, plan);
+    const touches = t.start <= d.range[1] && t.end >= d.range[0];
+    const coming = d.cycle === state.current && t.end >= today;
+    const show = month.n || month.due || month.reserved || touches || coming;
+    return show ? { t, plan, month } : null;
+  }).filter(Boolean).sort((a, b) => (a.t.start < b.t.start ? 1 : -1));
+}
+
+function presupuestoTripRow({ t, plan, month }, d) {
+  const m = (v) => tripMoney(v, t.currency);
+  const over = plan.left < 0;
+  const used = t.budget > 0 ? Math.min(100, Math.round(((plan.spent + plan.pendingNew) / t.budget) * 100)) : 0;
+  const paidPct = t.budget > 0 ? Math.min(100, Math.round((plan.spent / t.budget) * 100)) : 0;
+  const bits = [];
+  if (month.spent) bits.push(`${m(month.spent)} gastado`);
+  if (month.due) bits.push(`${m(month.due)} ${month.overdue ? 'por pagar (vencido)' : 'por pagar'}`);
+  if (month.reserved) bits.push(`${m(month.reserved)} apartado para viaje`);
+  const monthLine = bits.length ? `<span class="small trip-month"><span>En ${esc(monthName(d.cycle))}: ${esc(bits.join(' · '))}</span></span>` : '';
+  return `
+      <button type="button" class="item tappable" data-act="open-trip" data-id="${esc(t.id)}" aria-label="${esc(`${t.name}. Ver el detalle`)}">
+        <span class="row"><b style="font-weight:600">${esc(t.name)}</b><span class="note ${over ? 'over-text' : ''}" style="font-weight:600">${esc(t.budget > 0 ? (over ? `Te pasaste ${m(-plan.left)}` : `Quedan ${m(plan.left)}`) : tripWhen(t).text)}</span></span>
+        ${t.budget > 0 ? `<span class="bar thick stacked ${over ? 'over' : ''}"><i style="width:${Math.max(2, used)}%"></i><b style="width:${Math.max(0, paidPct)}%"></b></span>` : ''}
+        <span class="quad">
+          <span><small>Presupuestado</small>${esc(t.budget > 0 ? m(t.budget) : '—')}</span>
+          <span><small>Gastado</small>${esc(m(plan.spent))}</span>
+          <span><small>Pendiente de pagar</small>${esc(m(plan.pending))}</span>
+          <span class="${over ? 'over-text' : ''}"><small>Restante</small>${esc(t.budget > 0 ? m(plan.left) : '—')}</span>
+        </span>
+        ${monthLine}
+      </button>`;
+}
+
+/** Personal: the budgets as before, a total that counts each purchase once, and the trips. */
+function presupuestoPersonal(d) {
+  const s = d.summary;
   const budgets = d.budgets || [];
   const rows = budgets.map((b) => {
     const over = b.spent > b.limit;
@@ -957,12 +1093,417 @@ function presupuesto(d) {
         <span class="small"><span>${crc(b.spent)} gastado</span><span>de ${crc(b.limit)}</span></span>
       </button>`;
   }).join('');
+
+  // every purchase of the month once, whatever budgets or trips it also shows in
+  const spendAll = d.entries.filter((e) => e.kind === 'spend').reduce((n, e) => n + crcValue(e, s.rate), 0);
+  const spendTrips = d.entries.filter((e) => e.kind === 'spend' && e.trip).reduce((n, e) => n + crcValue(e, s.rate), 0);
+  const trips = tripsForMonth(d);
+  // set aside and still to pay this month, in colones, for the line "después de apartar"
+  let reserved = 0, due = 0, missingRate = false;
+  for (const { t, month } of trips) {
+    const r = convert(month.reserved, t.currency, 'CRC', s.rate);
+    const p = convert(month.dueNew, t.currency, 'CRC', s.rate);
+    if (r === null || p === null) missingRate = true;
+    reserved += r || 0; due += p || 0;
+  }
+  const free = s.teSobra === null ? null : leftToSpend(s) - reserved - due;
+  const summary = `
+    <section class="card pad" aria-label="Resumen del mes">
+      <div class="row"><span>Gastaste este mes</span><b>${crc(spendAll)}</b></div>
+      ${spendTrips ? `<div class="note">Incluye ${crc(spendTrips)} de viajes. Cada compra cuenta una sola vez, aunque aparezca en un presupuesto y en un viaje.</div>` : ''}
+      ${reserved || due ? `
+      <div class="sep"></div>
+      ${reserved ? `<div class="row"><span>Apartado para viaje</span><b>${crc(reserved)}</b></div>` : ''}
+      ${due ? `<div class="row"><span>Por pagar de viajes</span><b>${crc(due)}</b></div>` : ''}
+      ${free === null ? '' : `<div class="row"><span>Te sobra después de apartar y pagar</span><b class="${free < 0 ? 'over-text' : 'good-text'}">${crc(free)}</b></div>`}
+      <div class="note">Lo apartado y lo por pagar no son gastos: no cambian "Gastaste" hasta que la compra llegue.${missingRate ? ' Falta el tipo de cambio para convertir los dólares.' : ''}</div>` : ''}
+    </section>`;
+
   return `
-    ${header('Presupuesto', `${cap(monthName(d.cycle))} · tocá para cambiar`)}
+    ${summary}
     <button type="button" class="add-row" data-act="edit-budget" data-match="">+ Nuevo presupuesto</button>
     ${rows ? `<div class="card">${rows}</div>` : '<div class="card"><div class="item note">Todavía no hay presupuestos. Creá el primero con el botón de arriba.</div></div>'}
-    <div class="footer-note">Los dólares cuentan al tipo de cambio del mes.</div>
+    <section class="section">
+      <div class="section-head"><h2>Viajes</h2><span class="note">${trips.length ? 'tocá uno para ver el detalle' : ''}</span></div>
+      ${trips.length ? `<div class="card">${trips.map((x) => presupuestoTripRow(x, d)).join('')}</div>` : '<div class="card"><div class="item note">No hay viajes con gastos, pagos o apartados en este mes. Los viajes se crean en Viajes.</div></div>'}
+      <div class="footer-note">Las compras de un viaje ya cuentan en tus categorías de arriba: aquí no se suman otra vez.</div>
+    </section>
+    <div class="footer-note">Los dólares cuentan al tipo de cambio del mes.</div>`;
+}
+
+// ---------- Casa 2027 ----------
+
+/** The amount of a house line for a month: the one typed for that month, or the last one before it. */
+function casaAmount(item, cycle) {
+  const keys = Object.keys(item.amounts || {}).filter((k) => k <= cycle).sort();
+  return keys.length ? item.amounts[keys[keys.length - 1]] : null;
+}
+
+function casaSpent(item, d) {
+  if (!item.match) return 0;
+  const keys = item.match.split(';').map((k) => k.trim()).filter(Boolean);
+  return d.entries.filter((e) => e.kind === 'spend' && keys.some((k) => k === e.category || k === `${e.category}/${e.sub}`)).reduce((n, e) => n + crcValue(e, d.summary.rate), 0);
+}
+
+function presupuestoCasa(d) {
+  const s = d.summary;
+  const lines = plans.casa.items.map((it) => {
+    const amount = casaAmount(it, d.cycle);
+    const limit = amount === null ? null : convert(amount, it.currency, 'CRC', s.rate);
+    return { it, amount, limit, spent: casaSpent(it, d) };
+  }).filter((x) => x.amount !== null);
+  const budget = lines.reduce((n, x) => n + (x.limit || 0), 0);
+  const spent = lines.reduce((n, x) => n + x.spent, 0);
+  const left = budget - spent;
+  const rows = lines.map(({ it, amount, limit, spent: sp }) => {
+    const over = limit !== null && sp > limit;
+    const pct = limit ? Math.min(100, Math.round((sp / limit) * 100)) : 0;
+    const note = limit === null ? 'falta el tipo de cambio' : over ? `Te pasaste ${crc(sp - limit)}` : `Quedan ${crc(limit - sp)}`;
+    return `
+      <button type="button" class="item tappable" data-act="edit-casa-item" data-id="${esc(it.id)}" aria-label="${esc(`${it.name}: ${note}. Cambiar`)}">
+        <span class="row"><b style="font-weight:600">${esc(it.name)}</b><span class="note ${over ? 'over-text' : ''}" style="font-weight:600">${esc(note)}</span></span>
+        <span class="bar thick ${over ? 'over' : ''}"><i style="width:${Math.max(2, pct)}%"></i></span>
+        <span class="small"><span>${crc(sp)} gastado${it.match ? '' : ' · sin categoría'}</span><span>de ${it.currency === 'USD' ? `${esc(usd(amount))}` : crc(amount)}</span></span>
+      </button>`;
+  }).join('');
+
+  const buys = billsOf('casa');
+  const unpaid = buys.filter((b) => !b.paid);
+  const paid = buys.filter((b) => b.paid);
+  const total = (list, cur) => list.filter((b) => b.currency === cur).reduce((n, b) => n + b.minor, 0);
+  const unpaidText = [total(unpaid, 'CRC') ? crc(total(unpaid, 'CRC')) : '', total(unpaid, 'USD') ? usd(total(unpaid, 'USD')) : ''].filter(Boolean).join(' + ') || '₡0';
+  const buyRow = (b) => `
+      <button type="button" class="item mov tappable ${b.paid ? 'paid' : ''}" data-act="open-bill" data-id="${esc(b.id)}" aria-label="${esc(`${b.name}, ${b.paid ? 'pagado' : 'sin pagar'}. Opciones`)}">
+        <div class="avatar" aria-hidden="true">${esc(b.name.charAt(0) || '·')}</div>
+        <div class="mov-text"><span class="mov-name">${esc(b.name)}</span><span class="mov-meta">${esc(billMeta(b))}</span></div>
+        <span class="mov-amt ${b.paid ? 'muted' : ''}">${esc(money(b))}</span></button>`;
+
+  return `
+    <section class="card pad" aria-label="Casa este mes">
+      <div><div class="hero-label">Te queda para la casa este mes</div><div class="hero ${left < 0 ? 'neg' : ''}">${lines.length ? crc(left) : '—'}</div></div>
+      ${lines.length ? `<div class="small"><span>${crc(spent)} gastado</span><span>de ${crc(budget)}</span></div>` : ''}
+      <div class="sep"></div>
+      <div class="row"><span>Compras de la mudanza sin pagar</span><b class="${unpaid.length ? 'over-text' : ''}">${unpaid.length ? `${unpaid.length} · ${esc(unpaidText)}` : 'ninguna'}</b></div>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>Gastos mensuales de la casa</h2></div>
+      <button type="button" class="add-row" data-act="edit-casa-item" data-id="">+ Gasto de la casa</button>
+      ${rows ? `<div class="card">${rows}</div>` : '<div class="card"><div class="item note" style="line-height:20px">Agregá cada gasto de la casa con su monto por mes (alquiler, luz, agua, internet, súper…). Si le ponés una categoría, lo gastado se suma solo.</div></div>'}
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>Compras de la mudanza</h2><span class="note">${unpaid.length ? `${unpaid.length} sin pagar` : ''}</span></div>
+      <button type="button" class="add-row" data-act="new-bill" data-owner="casa">+ Compra de la mudanza</button>
+      ${unpaid.length ? `<div class="card">${unpaid.map(buyRow).join('')}</div>` : ''}
+      ${paid.length ? `<div class="group-label"><span>Pagadas (${paid.length})</span></div><div class="card">${paid.map(buyRow).join('')}</div>` : ''}
+    </section>
+    <div class="footer-note">Casa usa las mismas compras de tu mes: no las cuenta dos veces. Lo que escribís aquí se guarda en este iPhone.</div>`;
+}
+
+function presupuesto(d) {
+  const casa = casaOpen(d.cycle) && state.scope === 'casa';
+  const toggle = casaOpen(d.cycle) ? `
+    <div class="pick-row seg-row" role="group" aria-label="Presupuesto de">
+      <button type="button" class="pick ${casa ? '' : 'current'}" data-act="scope" data-value="personal" aria-pressed="${!casa}">Personal</button>
+      <button type="button" class="pick ${casa ? 'current' : ''}" data-act="scope" data-value="casa" aria-pressed="${casa}">Casa 2027</button>
+    </div>` : '';
+  return `
+    ${header('Presupuesto', `${cap(monthName(d.cycle))} · ${casa ? 'casa' : 'tocá para cambiar'}`)}
+    ${toggle}
+    ${casa ? presupuestoCasa(d) : presupuestoPersonal(d)}
     ${syncLine(d)}`;
+}
+
+// ---------- pendientes (de un viaje o de la casa) ----------
+
+function billMeta(b) {
+  const bits = [];
+  if (b.paid) bits.push(b.link ? `Pagado · ${b.linkName || 'con un movimiento'}` : 'Pagado fuera de la tarjeta');
+  else {
+    if (b.due) bits.push(`Vence ${shortDate(b.due)}`);
+    if (b.link) bits.push(`Ya registrado: ${b.linkName || 'un movimiento'}`);
+    if (!b.due && !b.link) bits.push('Sin pagar');
+  }
+  return bits.join(' · ');
+}
+
+/** Purchases the phone has seen (this month and the months it keeps), to link a bill to one of them. */
+function knownPurchases() {
+  const map = new Map();
+  const add = (data) => { for (const e of (data && data.entries) || []) if (e.id && e.kind === 'spend') map.set(e.id, e); };
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(CACHE_KEY)) add(JSON.parse(localStorage.getItem(k)));
+    }
+  } catch { /* storage not readable: use what is on screen */ }
+  add(state.data);
+  return [...map.values()];
+}
+
+/** In a trip's detail: the bills still to pay and the money set aside, under the budget. */
+function tripPlanSections(t) {
+  const rate = state.data && state.data.summary.rate;
+  const plan = tripPlan(t, rate);
+  const past = t.end < todayIso();
+  const billRow = (b) => {
+    const counted = b.link && plan.ids.has(b.link);
+    return `
+      <button type="button" class="item mov tappable ${b.paid ? 'paid' : ''}" data-act="open-bill" data-id="${esc(b.id)}" aria-label="${esc(`${b.name}. Opciones`)}">
+        <div class="avatar" aria-hidden="true">${esc(b.name.charAt(0) || '·')}</div>
+        <div class="mov-text"><span class="mov-name">${esc(b.name)}</span><span class="mov-meta">${esc(billMeta(b))}${counted && !b.paid ? ' · ya en gastado' : ''}</span></div>
+        <span class="mov-amt ${b.paid ? 'muted' : ''}">${esc(money(b))}</span></button>`;
+  };
+  const unpaid = plan.bills.filter((b) => !b.paid);
+  const paid = plan.bills.filter((b) => b.paid);
+  const reserves = plans.reserves.filter((r) => r.trip === t.id).sort((a, b) => (a.cycle < b.cycle ? -1 : 1));
+  return `
+    <section class="section">
+      <div class="section-head"><h2>Pendiente de pagar</h2><span class="note">${unpaid.length ? esc(tripMoney(plan.pending, t.currency)) : ''}</span></div>
+      <button type="button" class="add-row" data-act="new-bill" data-owner="trip:${esc(t.id)}">+ Algo por pagar</button>
+      ${unpaid.length ? `<div class="card">${unpaid.map(billRow).join('')}</div>` : ''}
+      ${paid.length ? `<div class="group-label"><span>Pagado (${paid.length})</span></div><div class="card">${paid.map(billRow).join('')}</div>` : ''}
+      <div class="footer-note">Si el cobro ya aparece en tus movimientos, vinculalo y no se cuenta dos veces. Cuenta en el mes en que vence.</div>
+    </section>
+    <section class="section">
+      <div class="section-head"><h2>Apartado para viaje</h2><span class="note">${plan.reserved ? esc(tripMoney(plan.reserved, t.currency)) : ''}</span></div>
+      ${past ? '' : `<button type="button" class="add-row" data-act="new-reserve" data-trip="${esc(t.id)}">+ Apartar en un mes</button>`}
+      ${reserves.length ? `<div class="card">${reserves.map((r) => `
+        <button type="button" class="item tappable" data-act="edit-reserve" data-id="${esc(r.id)}" aria-label="${esc(`Apartado en ${monthName(r.cycle)}. Cambiar`)}">
+          <span class="row"><span>${esc(cap(monthName(r.cycle)))} ${esc(r.cycle.slice(0, 4))}</span><b>${esc(tripMoney(r.minor, t.currency))}</b></span>
+        </button>`).join('')}</div>` : ''}
+      <div class="footer-note">${past ? 'El viaje ya pasó: no aparta plata en los meses que vienen.' : 'Apartar no es gastar: se ve en Presupuesto en ese mes y no cambia lo gastado.'}</div>
+    </section>`;
+}
+
+function billSheetHtml() {
+  const be = state.billEdit;
+  const b = plans.bills.find((x) => x.id === be.id);
+  if (!b) return '';
+  const tripId = b.owner.startsWith('trip:') ? b.owner.slice(5) : '';
+  const t = tripId && tripsOf(state.data).find((x) => x.id === tripId);
+  const head = (title, note, back) => `
+      <div class="sheet-head">
+        ${back ? `<button type="button" class="icon-btn" data-act="bill-back" aria-label="Volver">${ICON_BACK}</button>` : ''}
+        <div class="sheet-title ${back ? 'center-title' : ''}"><h2 id="sheet-title">${esc(title)}</h2><p class="note">${esc(note)}</p></div>
+        <button type="button" class="icon-btn" data-act="close-bill" aria-label="Cerrar">${ICON_CLOSE}</button>
+      </div>`;
+  if (be.picking) {
+    // the trip's own purchases first, then those closest in amount
+    const inTrip = new Set(t ? t.entries.map((e) => e.id) : []);
+    const target = b.currency === 'CRC' ? b.minor : convert(b.minor, 'USD', 'CRC', state.data.summary.rate) || b.minor * 500;
+    const list = knownPurchases()
+      .map((e) => ({ e, near: Math.abs(crcValue(e, state.data.summary.rate || 50000) - target) }))
+      .sort((x, y) => (inTrip.has(y.e.id) - inTrip.has(x.e.id)) || x.near - y.near)
+      .slice(0, 25);
+    const rows = list.map(({ e }) => {
+      const name = prettyName(e.description);
+      return `<button type="button" class="item mov tappable" data-act="bill-link" data-id="${esc(e.id)}" aria-label="${esc(`${name}, ${money(e)}. Elegir`)}">
+          <div class="avatar" aria-hidden="true">${esc(name.charAt(0) || '·')}</div>
+          <div class="mov-text"><span class="mov-name">${esc(name)}</span><span class="mov-meta">${esc(shortDate(e.date))}${inTrip.has(e.id) ? ` · en ${esc(t.name)}` : ''} · ${esc(subLabel(e))}</span></div>
+          <span class="mov-amt">${esc(money(e))}</span></button>`;
+    }).join('');
+    return `${head(be.picking === 'pay' ? '¿Con qué movimiento lo pagaste?' : '¿Cuál es el cobro?', b.name, true)}
+      <div class="sheet-body">
+        <p class="note" style="margin:0">${be.picking === 'pay' ? 'Elegí el cobro que pagó esta cuenta. Se usa esa misma compra: no se crea otra.' : 'Elegí la compra que ya está registrada. Esta cuenta queda unida a ella y no se suma otra vez.'}</p>
+        ${rows ? `<div class="card">${rows}</div>` : '<div class="card"><div class="item note">No hay compras guardadas en este iPhone para elegir. Abrí el mes del cobro y volvé a intentar.</div></div>'}
+      </div>`;
+  }
+  const actions = b.paid ? `
+        <button type="button" class="btn quiet" data-act="bill-unpay" style="width:100%">Marcar como sin pagar</button>` : `
+        ${b.link ? '' : `<button type="button" class="btn quiet" data-act="bill-pick" data-mode="link" style="width:100%">Ya está registrado: vincular el cobro</button>`}
+        <button type="button" class="btn" data-act="${b.link ? 'bill-paid' : 'bill-pick'}" data-mode="pay" style="width:100%">${b.link ? 'Marcar como pagado' : 'Lo pagué: elegir el movimiento'}</button>
+        ${b.link ? '' : '<button type="button" class="link-btn" data-act="bill-paid">Lo pagué fuera de la tarjeta (SINPE, efectivo)</button>'}`;
+  return `${head(b.name, `${money(b)} · ${billMeta(b)}`, false)}
+      <div class="sheet-body">
+        ${b.link && !b.paid ? `<p class="note" style="margin:0">Unido a ${esc(b.linkName || 'un movimiento')}: esa compra ya cuenta, así que esta cuenta no se suma otra vez. Al pagarla solo queda marcada como pagada.</p>` : ''}
+        ${!b.link && !b.paid ? '<p class="note" style="margin:0">Mientras no esté pagado se ve como pendiente en el mes en que vence, no como gasto.</p>' : ''}
+        ${actions}
+        <div class="remove-box">
+          ${b.link ? '<button type="button" class="link-btn" data-act="bill-unlink">Desvincular el cobro</button>' : ''}
+          <button type="button" class="link-btn" data-act="edit-bill" data-id="${esc(b.id)}">Cambiar nombre, monto o fecha</button>
+          <button type="button" class="link-btn danger" data-act="bill-delete">Borrar</button>
+          <p class="note">Borrar esta cuenta no toca ninguna compra.</p>
+        </div>
+      </div>`;
+}
+
+/** Links a bill to a purchase that already exists; a trip's bill also puts that purchase in the trip. */
+function linkBill(entryId, asPayment) {
+  const b = plans.bills.find((x) => x.id === state.billEdit.id);
+  const e = knownPurchases().find((x) => x.id === entryId);
+  if (!b || !e) return;
+  b.link = e.id;
+  b.linkName = `${prettyName(e.description)} del ${shortDate(e.date)}`;
+  if (asPayment) { b.paid = true; b.paidAt = todayIso(); }
+  savePlans();
+  state.billEdit = null;
+  const tripId = b.owner.startsWith('trip:') ? b.owner.slice(5) : '';
+  const t = tripId && tripsOf(state.data).find((x) => x.id === tripId);
+  if (t && !t.entries.some((x) => x.id === e.id)) {
+    // the same purchase joins the trip (engine), never a copy
+    saveTripChoice(e.id, prettyName(e.description), t.id, guessPart(`${b.name} ${e.description}`));
+    return;
+  }
+  showToast(asPayment ? `${b.name}: pagado` : `${b.name}: vinculado`);
+  render();
+}
+
+// ---------- forms of the plans (saved on the phone, at once) ----------
+
+const PLAN_KINDS = ['bill', 'reserve', 'casaItem'];
+
+function amountField(f, placeholder) {
+  return `
+        <label class="lbl" for="f-amount">Monto</label>
+        <div class="amount-row">
+          <input id="f-amount" class="field" name="amount" inputmode="decimal" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(f.amount)}">
+          <div class="pick-row" role="group" aria-label="Moneda">
+            <button type="button" class="pick ${f.currency === 'CRC' ? 'current' : ''}" data-act="seg" data-value="CRC" aria-pressed="${f.currency === 'CRC'}">₡</button>
+            <button type="button" class="pick ${f.currency === 'USD' ? 'current' : ''}" data-act="seg" data-value="USD" aria-pressed="${f.currency === 'USD'}">$</button>
+          </div>
+          <input type="hidden" name="currency" value="${esc(f.currency)}">
+        </div>`;
+}
+
+/** The months a trip can set money aside in: from this one to the month it ends. */
+function reserveMonths(t) {
+  const last = cycleOf(t.end);
+  const out = [];
+  for (let c = state.current; c <= last && out.length < 18; c = addMonths(c, 1)) out.push(c);
+  return out;
+}
+
+function planFormParts(f) {
+  const d = state.data;
+  if (f.kind === 'bill') {
+    const casa = f.owner === 'casa';
+    return {
+      title: f.id ? 'Cambiar' : casa ? 'Compra de la mudanza' : 'Algo por pagar',
+      sub: casa ? 'Lo que falta comprar o pagar para la casa' : 'Una cuenta del viaje que todavía no pagaste',
+      fields: `
+        <label class="lbl" for="f-desc">Qué es</label>
+        <input id="f-desc" class="field" name="description" maxlength="40" autocomplete="off" placeholder="${casa ? 'Por ejemplo: Refrigeradora' : 'Por ejemplo: Hotel'}" value="${esc(f.description)}">
+        ${amountField(f, casa ? 'Por ejemplo: 350,000' : 'Por ejemplo: 1,100')}
+        <label class="lbl" for="f-date">${casa ? 'Cuándo lo pensás pagar (opcional)' : 'Cuándo vence'}</label>
+        <input id="f-date" class="field" type="date" name="date" value="${esc(f.date)}">
+        <p class="note">${casa ? 'Queda en la lista hasta que la marqués como pagada.' : 'Se ve como "pendiente de pagar" en el mes en que vence, no como gasto. Si el cobro ya aparece en tus movimientos, después lo podés vincular.'}</p>`,
+      extra: f.id ? '<button type="button" class="link-btn danger" data-act="remove-setting">Borrar</button>' : '',
+    };
+  }
+  if (f.kind === 'reserve') {
+    const t = tripsOf(d).find((x) => x.id === f.trip);
+    const months = t ? reserveMonths(t) : [];
+    return {
+      title: 'Apartar para el viaje',
+      sub: t ? t.name : '',
+      fields: `
+        <label class="lbl" for="f-amount">Cuánto, en ${t && t.currency === 'CRC' ? 'colones' : 'dólares'}</label>
+        <input id="f-amount" class="field" name="amount" inputmode="decimal" autocomplete="off" placeholder="Por ejemplo: 300" value="${esc(f.amount)}">
+        <label class="lbl" for="f-cycle">En qué mes</label>
+        <select id="f-cycle" class="field" name="cycle">${months.map((c) => `<option value="${c}" ${c === f.cycle ? 'selected' : ''}>${esc(cap(monthName(c)))} ${c.slice(0, 4)}</option>`).join('')}</select>
+        <p class="note">Se ve como "Apartado para viaje" en ese mes. No es un gasto y no se repite solo en otros meses.</p>`,
+      extra: f.id ? '<button type="button" class="link-btn danger" data-act="remove-setting">Quitar lo apartado</button>' : '',
+    };
+  }
+  // casaItem
+  return {
+    title: f.id ? f.name || 'Gasto de la casa' : 'Gasto de la casa',
+    sub: `Monto por mes, desde ${monthName(state.cycle)}`,
+    fields: `
+        <label class="lbl" for="f-name">Nombre</label>
+        <input id="f-name" class="field" name="name" maxlength="40" autocomplete="off" placeholder="Por ejemplo: Luz" value="${esc(f.name)}">
+        ${amountField(f, 'Por ejemplo: 40,000')}
+        <label class="lbl" for="f-match">Categoría que lo suma</label>
+        <select id="f-match" class="field" name="match"><option value="">Ninguna por ahora</option>${categoryOptions(d.taxonomy || {}, f.match, { groups: true })}</select>
+        <p class="note">Las compras de esa categoría cuentan como gastado de este renglón. Si cambiás el monto, vale desde ${esc(monthName(state.cycle))} en adelante; los meses anteriores quedan igual.</p>`,
+    extra: f.id ? `<button type="button" class="link-btn danger" data-act="remove-setting">Quitar desde ${esc(monthName(state.cycle))}</button>` : '',
+  };
+}
+
+function openPlanForm(kind, key, owner) {
+  const d = state.data;
+  if (kind === 'bill') {
+    const b = plans.bills.find((x) => x.id === key);
+    const t = owner && owner.startsWith('trip:') && tripsOf(d).find((x) => x.id === owner.slice(5));
+    state.form = b ? { kind, id: b.id, owner: b.owner, description: b.name, amount: typedAmount(b.minor), currency: b.currency, date: b.due || '', error: '' }
+      : { kind, id: '', owner, description: '', amount: '', currency: t ? t.currency : 'CRC', date: '', error: '' };
+  } else if (kind === 'reserve') {
+    const r = plans.reserves.find((x) => x.id === key);
+    state.form = r ? { kind, id: r.id, trip: r.trip, amount: typedAmount(r.minor), cycle: r.cycle, error: '' }
+      : { kind, id: '', trip: owner, amount: '', cycle: state.current, error: '' };
+  } else {
+    const it = plans.casa.items.find((x) => x.id === key);
+    const amount = it ? casaAmount(it, state.cycle) : null;
+    state.form = it ? { kind, id: it.id, name: it.name, amount: typedAmount(amount), currency: it.currency, match: it.match || '', error: '' }
+      : { kind, id: '', name: '', amount: '', currency: 'CRC', match: '', error: '' };
+  }
+  renderOverlay();
+  if (!key) document.querySelector('#setting-form .field:not([type=hidden])')?.focus();
+}
+
+function readPlanForm(form, f) {
+  const v = (k) => String(form.get(k) || '').trim();
+  const amountOk = (s) => s !== '' && parseTyped(s) !== null && parseTyped(s) > 0;
+  if (f.kind === 'bill') {
+    Object.assign(f, { description: v('description'), amount: v('amount'), currency: v('currency'), date: v('date') });
+    if (!f.description) return { error: 'Escribí qué es.' };
+    if (!amountOk(f.amount)) return { error: 'Escribí el monto solo con números, por ejemplo 1,100.' };
+    if (f.owner !== 'casa' && !f.date) return { error: 'Elegí cuándo vence, así se ve en el mes que toca.' };
+    return {
+      done: f.id ? 'Guardado' : 'Agregado',
+      local: () => {
+        const old = plans.bills.find((x) => x.id === f.id);
+        const b = old || { id: newId(), owner: f.owner, link: null, linkName: '', paid: false };
+        Object.assign(b, { name: f.description, minor: parseTyped(f.amount), currency: f.currency, due: f.date || null });
+        if (!old) plans.bills.push(b);
+      },
+    };
+  }
+  if (f.kind === 'reserve') {
+    Object.assign(f, { amount: v('amount'), cycle: v('cycle') });
+    if (!amountOk(f.amount)) return { error: 'Escribí cuánto, solo con números, por ejemplo 300.' };
+    if (!f.cycle) return { error: 'Este viaje ya pasó: no se puede apartar para él.' };
+    return {
+      done: 'Apartado',
+      local: () => {
+        const old = plans.reserves.find((x) => x.id === f.id);
+        const r = old || { id: newId(), trip: f.trip };
+        Object.assign(r, { cycle: f.cycle, minor: parseTyped(f.amount) });
+        if (!old) plans.reserves.push(r);
+      },
+    };
+  }
+  Object.assign(f, { name: v('name'), amount: v('amount'), currency: v('currency'), match: v('match') });
+  if (!f.name) return { error: 'Ponele un nombre.' };
+  if (!amountOk(f.amount)) return { error: 'Escribí el monto por mes solo con números, por ejemplo 40,000.' };
+  return {
+    done: 'Gasto de la casa guardado',
+    local: () => {
+      const old = plans.casa.items.find((x) => x.id === f.id);
+      const it = old || { id: newId(), amounts: {} };
+      Object.assign(it, { name: f.name, currency: f.currency, match: f.match });
+      it.amounts[state.cycle] = parseTyped(f.amount);
+      if (!old) plans.casa.items.push(it);
+    },
+  };
+}
+
+function removePlan(f) {
+  if (f.kind === 'bill') plans.bills = plans.bills.filter((x) => x.id !== f.id);
+  else if (f.kind === 'reserve') plans.reserves = plans.reserves.filter((x) => x.id !== f.id);
+  else {
+    const it = plans.casa.items.find((x) => x.id === f.id);
+    if (it) {
+      // from this month on; the months before keep their amount
+      for (const k of Object.keys(it.amounts)) if (k > state.cycle) delete it.amounts[k];
+      it.amounts[state.cycle] = null;
+      if (!Object.values(it.amounts).some((a) => a !== null)) plans.casa.items = plans.casa.items.filter((x) => x.id !== f.id);
+    }
+  }
+  savePlans();
+  state.form = null;
+  showToast('Quitado');
+  render();
 }
 
 function recurrentes(d) {
@@ -1222,7 +1763,9 @@ function formSheetHtml() {
   const d = state.data;
   const month = cap(monthName(state.cycle));
   let title = '', sub = '', fields = '', extra = '';
-  if (f.kind === 'manual') {
+  if (PLAN_KINDS.includes(f.kind)) {
+    ({ title, sub, fields, extra } = planFormParts(f));
+  } else if (f.kind === 'manual') {
     title = 'Agregar';
     sub = 'Algo que no pasó por tu tarjeta';
     const isIncome = f.type === 'ingreso';
@@ -1355,8 +1898,9 @@ function formSheetHtml() {
     </section>`;
 }
 
-function openForm(kind, key) {
+function openForm(kind, key, owner) {
   const d = state.data;
+  if (PLAN_KINDS.includes(kind)) { openPlanForm(kind, key, owner); return; }
   if (kind === 'manual') {
     // today when the month on screen is the running one; otherwise that month's last day
     const today = todayIso();
@@ -1400,6 +1944,7 @@ function readForm(form) {
   const f = state.form;
   const v = (k) => String(form.get(k) || '').trim();
   const amountOk = (s) => s !== '' && parseTyped(s) !== null && parseTyped(s) > 0;
+  if (PLAN_KINDS.includes(f.kind)) return readPlanForm(form, f);
   if (f.kind === 'manual') {
     Object.assign(f, { type: v('type'), description: v('description'), amount: v('amount'), currency: v('currency'), date: v('date'), category: v('category') });
     if (!f.description) return { error: 'Escribí qué fue.' };
@@ -1554,8 +2099,8 @@ async function saveSetting({ payload, done }) {
 function renderOverlay() {
   let $o = document.getElementById('overlay');
   if (!$o) { $o = document.createElement('div'); $o.id = 'overlay'; document.body.appendChild($o); }
-  $o.innerHTML = (state.edit ? sheetHtml() : state.tripEdit ? tripEntrySheetHtml() : state.form ? formSheetHtml() : state.picking ? filterSheetHtml() : '') + (state.toast ? `<div class="toast" role="status">${esc(state.toast)}</div>` : '');
-  document.body.classList.toggle('locked', !!(state.edit || state.tripEdit || state.form || state.picking));
+  $o.innerHTML = (state.edit ? sheetHtml() : state.tripEdit ? tripEntrySheetHtml() : state.billEdit ? billSheetHtml() : state.form ? formSheetHtml() : state.picking ? filterSheetHtml() : '') + (state.toast ? `<div class="toast" role="status">${esc(state.toast)}</div>` : '');
+  document.body.classList.toggle('locked', !!(state.edit || state.tripEdit || state.billEdit || state.form || state.picking));
 }
 
 /**
@@ -1736,6 +2281,29 @@ document.addEventListener('click', (ev) => {
   if (a === 'trip-in') { saveTripChoice(state.edit.id, state.edit.name, act.dataset.trip, ''); return; }
   if (a === 'trip-out') { const x = state.tripEdit || state.edit; saveTripChoice(x.id, x.name, '', ''); return; }
   if (a === 'add-manual') { openForm('manual'); return; }
+  if (a === 'scope') { state.scope = act.dataset.value; save('mg-scope', state.scope); render(); return; }
+  if (a === 'new-bill') { openForm('bill', '', act.dataset.owner); return; }
+  if (a === 'edit-bill') { const id = act.dataset.id; state.billEdit = null; openForm('bill', id); return; }
+  if (a === 'new-reserve') { openForm('reserve', '', act.dataset.trip); return; }
+  if (a === 'edit-reserve') { openForm('reserve', act.dataset.id); return; }
+  if (a === 'edit-casa-item') { openForm('casaItem', act.dataset.id); return; }
+  if (a === 'open-bill') { state.billEdit = { id: act.dataset.id, picking: '' }; renderOverlay(); return; }
+  if (a === 'close-bill') { state.billEdit = null; renderOverlay(); return; }
+  if (a === 'bill-pick') { state.billEdit.picking = act.dataset.mode; renderOverlay(); return; }
+  if (a === 'bill-back') { state.billEdit.picking = ''; renderOverlay(); return; }
+  if (a === 'bill-link') { linkBill(act.dataset.id, state.billEdit.picking === 'pay'); return; }
+  if (['bill-paid', 'bill-unpay', 'bill-unlink', 'bill-delete'].includes(a)) {
+    const b = plans.bills.find((x) => x.id === state.billEdit.id);
+    if (b && a === 'bill-paid') { b.paid = true; b.paidAt = todayIso(); }
+    if (b && a === 'bill-unpay') { b.paid = false; b.paidAt = null; }
+    if (b && a === 'bill-unlink') { b.link = null; b.linkName = ''; b.paid = false; }
+    if (b && a === 'bill-delete') plans.bills = plans.bills.filter((x) => x !== b);
+    savePlans();
+    state.billEdit = null;
+    if (b) showToast({ 'bill-paid': `${b.name}: pagado`, 'bill-unpay': `${b.name}: sin pagar`, 'bill-unlink': `${b.name}: desvinculado`, 'bill-delete': `${b.name}: borrado` }[a]);
+    render();
+    return;
+  }
   if (a === 'manual-kind') {
     // switched in place so what she typed and the keyboard stay
     const income = act.dataset.value === 'ingreso';
@@ -1753,6 +2321,7 @@ document.addEventListener('click', (ev) => {
   if (a === 'edit-budget') { openForm('budget', act.dataset.match); return; }
   if (a === 'edit-fixed') { openForm('fixed', act.dataset.desc); return; }
   if (a === 'close-form') { state.form = null; renderOverlay(); return; }
+  if (a === 'remove-setting' && PLAN_KINDS.includes(state.form.kind)) { removePlan(state.form); return; }
   if (a === 'remove-setting') { if (state.form.kind === 'trip') state.trip = null; saveSetting(removalOf(state.form)); return; }
   if (a === 'seg') {
     // currency switch, updated in place so the typed amount and the keyboard stay
@@ -1825,6 +2394,7 @@ document.addEventListener('submit', (ev) => {
     ev.preventDefault();
     const read = readForm(new FormData(ev.target));
     if (read.error) { state.form.error = read.error; renderOverlay(); return; }
+    if (read.local) { read.local(); savePlans(); state.form = null; showToast(read.done); render(); return; }
     saveSetting(read);
     return;
   }
@@ -1856,6 +2426,7 @@ document.addEventListener('input', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && state.edit && !state.saving) { state.edit = null; renderOverlay(); }
   if (ev.key === 'Escape' && state.tripEdit) { state.tripEdit = null; renderOverlay(); }
+  if (ev.key === 'Escape' && state.billEdit) { state.billEdit = null; renderOverlay(); }
   if (ev.key === 'Escape' && state.form) { state.form = null; renderOverlay(); }
   if (ev.key === 'Escape' && state.picking) { state.picking = false; renderOverlay(); }
 });
@@ -1894,6 +2465,7 @@ function takeTokenFromLink() {
   takeTokenFromLink();
   const savedTab = load('mg-tab');
   if (TABS.includes(savedTab)) state.tab = savedTab;
+  if (load('mg-scope') === 'casa') state.scope = 'casa';
   state.current = todayCycle();
   state.cycle = state.current;
   if ('serviceWorker' in navigator) {
