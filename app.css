@@ -357,3 +357,6 @@ button.item > span.quad { display: grid; }
 .total-row { font-size: 17px; }
 .total-row b { font-weight: 700; }
 .plain-card { width: 100%; padding: 4px 16px; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.plan-status { font-size: 15px; line-height: 20px; font-weight: 500; }
+.loose-actions { display: flex; gap: 20px; }
+.loose-actions .link-btn { min-height: 32px; }

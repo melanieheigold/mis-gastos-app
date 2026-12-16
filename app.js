@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=26';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=27';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-16 · v26';
+const VERSION = '2026-12-16 · v27';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -532,12 +532,14 @@ function whereItWent(d) {
       ${compareLine}
       <div class="card">${catRows || '<div class="item note">Todavía no te han cobrado nada en este ciclo.</div>'}</div>
       <div class="group-label split-head"><b>Por cobrar</b><span>${crc(laterTotal)}</span></div>
-      <div class="compare-note">Pagos fijos y cuotas que vencen más adelante. Ya están descontados de lo que podés gastar.</div>
+      <div class="compare-note">Pagos fijos y cuotas que vencen más adelante. Ya cuentan en lo de arriba.</div>
       <div class="card">${laterRows}</div>
     </section>`;
 }
 
 function inicio(d) {
+  const aside = setAside(d);
+  if (aside) return planInicio(d, aside);
   const s = d.summary;
   const rate = s.rate;
   let hero;
@@ -548,42 +550,16 @@ function inicio(d) {
   } else {
     hero = `<div class="hero ${spendable(d) < 0 ? 'neg' : ''}">${crc(spendable(d))}</div>`;
   }
-  const aside = setAside(d);
-  const { casa, personal } = aside || {};
   const hasGoal = !!s.savings && s.toSpend !== null && s.toSpend !== undefined && s.teSobra !== null;
   const rows = [];
-  let asideNote = '';
-  if (aside) {
-    // from the salary down to what she can spend, one line per kind of money
-    const line = (label, minor, { act = '', value = '', strong = false } = {}) => (act
-      ? `<button type="button" class="row link-row" data-act="${act}" data-value="${value}"><span>${label} ›</span><b>${crc(minor)}</b></button>`
-      : `<div class="row${strong ? ' total-row' : ''}"><span>${label}</span><b>${crc(minor)}</b></div>`);
-    if (s.income !== null) rows.push(line('Salario', s.income));
-    if (s.extraIncome) rows.push(line('Otros ingresos', s.extraIncome));
-    if (hasGoal) rows.push(line(`Ahorro${s.savings.currency === 'USD' ? ` <span class="note">${usd(s.savings.minor)}</span>` : ''}`, -s.savings.crc));
-    if (personal) rows.push(line('Tus presupuestos', -personal.budget, { act: 'open-budgets', value: 'personal' }));
-    if (casa) rows.push(line('Casa 2027', -casa.budget, { act: 'open-budgets', value: 'casa' }));
-    if (aside.fixedLoose) rows.push(line('Fijos y cuotas sin presupuesto', -aside.fixedLoose));
-    if (aside.otherLoose) rows.push(line('Otras compras sin presupuesto', -aside.otherLoose));
-    if (aside.over) rows.push(`<div class="row"><span class="over-text">Lo que te pasaste de un presupuesto</span><b class="over-text">${crc(-aside.over)}</b></div>`);
-    rows.push(`<div class="sep"></div>`);
-    rows.push(line('Podés gastar', spendable(d), { strong: true }));
-    const noCat = [...(personal ? personal.noCategory : []), ...(casa ? casa.noCategory : [])];
-    asideNote = `
-      <div class="note">Los presupuestos salen completos desde el día 1. Lo que gastás dentro de ellos no baja este número; solo baja si te pasás.${s.spend.USD && rate ? ` Dólares a ₡${(rate / 100).toLocaleString('en-US')}.` : ''} No incluye SINPE ni efectivo.</div>
-      ${noCat.length ? `<div class="note">${esc(listNames(noCat))} no ${noCat.length === 1 ? 'tiene' : 'tienen'} categoría. Si lo pagás con la tarjeta, ponele una en Presupuesto para que no cuente dos veces.</div>` : ''}
-      ${aside.overlaps.length ? `<div class="note">${esc(listNames(aside.overlaps))} ${aside.overlaps.length === 1 ? 'comparte' : 'comparten'} categoría con otro presupuesto: cada compra cuenta en uno solo, primero en la casa.</div>` : ''}`;
-  } else {
-    if (s.income !== null) rows.push(`<div class="row"><span>Salario</span><b>${crc(s.income)}</b></div>`);
-    if (s.extraIncome) rows.push(`<div class="row"><span>Otros ingresos</span><b>+${crc(s.extraIncome)}</b></div>`);
-    rows.push(`<div class="row"><span>Colones</span><b>${crc(-s.spend.CRC)}</b></div>`);
-    if (s.spend.USD) {
-      rows.push(`<div class="row"><span>Dólares <span class="note">${usd(s.spend.USD)}${rate ? ` × ${(rate / 100).toLocaleString('en-US')}` : ''}</span></span><b>${s.usdInCrc === null ? '—' : crc(-s.usdInCrc)}</b></div>`);
-    }
-    if (hasGoal) rows.push(`<div class="row"><span>Ahorro apartado${s.savings.currency === 'USD' ? ` <span class="note">${usd(s.savings.minor)}</span>` : ''}</span><b>${crc(-s.savings.crc)}</b></div>`);
-    asideNote = '<div class="note">Incluye gastos fijos y cuotas. No incluye SINPE ni efectivo.</div>';
+  if (s.income !== null) rows.push(`<div class="row"><span>Salario</span><b>${crc(s.income)}</b></div>`);
+  if (s.extraIncome) rows.push(`<div class="row"><span>Otros ingresos</span><b>+${crc(s.extraIncome)}</b></div>`);
+  rows.push(`<div class="row"><span>Colones</span><b>${crc(-s.spend.CRC)}</b></div>`);
+  if (s.spend.USD) {
+    rows.push(`<div class="row"><span>Dólares <span class="note">${usd(s.spend.USD)}${rate ? ` × ${(rate / 100).toLocaleString('en-US')}` : ''}</span></span><b>${s.usdInCrc === null ? '—' : crc(-s.usdInCrc)}</b></div>`);
   }
-  const heroLabel = hasGoal && aside ? 'Podés gastar, sin tocar ahorro ni presupuestos' : hasGoal ? 'Podés gastar, sin tocar tu ahorro' : aside ? 'Podés gastar, sin tocar tus presupuestos' : 'Te sobra este mes';
+  if (hasGoal) rows.push(`<div class="row"><span>Ahorro apartado${s.savings.currency === 'USD' ? ` <span class="note">${usd(s.savings.minor)}</span>` : ''}</span><b>${crc(-s.savings.crc)}</b></div>`);
+  const heroLabel = hasGoal ? 'Te sobra, después de tu ahorro' : 'Te sobra este mes';
 
   return `
     ${header(cap(monthName(d.cycle)), `Ciclo ${shortDate(d.range[0])} – ${shortDate(d.range[1])}`)}
@@ -594,19 +570,139 @@ function inicio(d) {
       ${statusPill(d)}
       <div class="sep"></div>
       <div style="display:flex;flex-direction:column;gap:12px">${rows.join('')}</div>
-      ${asideNote}
+      <div class="note">Incluye gastos fijos y cuotas. No incluye SINPE ni efectivo.</div>
       ${carriedNote(s)}
-      ${s.teSobra === null ? '' : '<button type="button" class="link-btn" data-act="edit-cycle">Cambiar salario o tipo de cambio</button>'}
-      ${s.teSobra === null || s.savings === undefined ? '' : `<button type="button" class="link-btn" data-act="edit-savings">${s.savings ? 'Cambiar meta de ahorro' : 'Poner una meta de ahorro'}</button>`}
-      ${familyMode() && d.cutDayChosen ? `<button type="button" class="link-btn" data-act="edit-cut">Cambiar día de corte (ahora ${esc(cutLabel(d.cutDay))}: del ${esc(shortDate(d.range[0]))} al ${esc(shortDate(d.range[1]))})</button>` : ''}
+      ${editLinks(d)}
     </section>
-    ${budgetsCard(aside)}
     ${cutCard(d)}
     ${reviewCard(d)}
     ${tripCard(d)}
     ${whereItWent(d)}
     ${homeScreenHelp()}
     ${syncLine(d)}`;
+}
+
+function editLinks(d) {
+  const s = d.summary;
+  return `
+      ${s.teSobra === null ? '' : '<button type="button" class="link-btn" data-act="edit-cycle">Cambiar salario o tipo de cambio</button>'}
+      ${s.teSobra === null || s.savings === undefined ? '' : `<button type="button" class="link-btn" data-act="edit-savings">${s.savings ? 'Cambiar meta de ahorro' : 'Poner una meta de ahorro'}</button>`}
+      ${familyMode() && d.cutDayChosen ? `<button type="button" class="link-btn" data-act="edit-cut">Cambiar día de corte (ahora ${esc(cutLabel(d.cutDay))}: del ${esc(shortDate(d.range[0]))} al ${esc(shortDate(d.range[1]))})</button>` : ''}`;
+}
+
+/**
+ * Inicio for the running month once there are budgets. Every colón of the salary should
+ * have a job: savings, a budget (hers or the house's) or a fixed payment. So the top shows
+ * how much of her budgets she has spent, not a free "podés gastar"; then each budget; then the
+ * purchases that fell in no budget, so she can give them one; then the plan itself, from
+ * the salary down to what has no budget yet ("Sin asignar").
+ */
+function planInicio(d, aside) {
+  const s = d.summary;
+  const left = aside.total;
+  const planned = aside.lines.reduce((n, l) => n + l.limit, 0);
+  const spent = aside.lines.reduce((n, l) => n + l.spent, 0);
+  const pct = planned > 0 ? Math.round((spent / planned) * 100) : 0;
+  const overNames = aside.lines.filter((l) => l.spent > l.limit).map((l) => l.name);
+  const today = todayIso();
+  const daysLeft = today >= d.range[0] && today <= d.range[1] ? dayNumber(d.range[1]) - dayNumber(today) + 1 : null;
+  const status = [];
+  if (overNames.length) status.push(`<div class="plan-status over-text">Te pasaste en ${esc(listNames(overNames))} por ${crc(aside.over)}.</div>`);
+  if (aside.otherLoose) status.push(`<div class="plan-status over-text">${crc(aside.otherLoose)} en compras sin presupuesto. Abajo podés darles uno.</div>`);
+  if (!status.length) status.push('<div class="plan-status good-text">Todo lo que gastaste entra en un presupuesto.</div>');
+
+  return `
+    ${header(cap(monthName(d.cycle)), `Ciclo ${shortDate(d.range[0])} – ${shortDate(d.range[1])}`)}
+    <section class="card pad" aria-label="Tus presupuestos">
+      <div><div class="hero-label">Llevás gastado de tus presupuestos</div><div class="hero">${crc(spent)}</div></div>
+      <div class="small"><span>de ${crc(planned)} · ${pct}%</span><span>${daysLeft === null ? '' : daysLeft === 1 ? 'queda 1 día' : `quedan ${daysLeft} días`}</span></div>
+      <span class="bar thick ${aside.over ? 'over' : ''}" role="img" aria-label="${esc(`${pct}% de tus presupuestos`)}"><i style="width:${Math.max(2, Math.min(100, pct))}%"></i></span>
+      <div class="row"><span>Te queda adentro de tus presupuestos</span><b>${crc(left)}</b></div>
+      ${status.join('')}
+      ${statusPill(d)}
+    </section>
+    ${budgetsCard(aside)}
+    ${looseCard(d, aside)}
+    ${planCard(d, aside)}
+    ${cutCard(d)}
+    ${reviewCard(d)}
+    ${tripCard(d)}
+    ${whereItWent(d)}
+    ${homeScreenHelp()}
+    ${syncLine(d)}`;
+}
+
+/** Purchases of the month that fell in no budget (fixed payments and cuotas aside), by category. */
+function looseCard(d, aside) {
+  if (!aside.loose.length) return '';
+  const groups = new Map();
+  for (const e of aside.loose) {
+    const g = groups.get(e.category || '') || { total: 0, n: 0 };
+    g.total += crcValue(e, d.summary.rate); g.n += 1;
+    groups.set(e.category || '', g);
+  }
+  const rows = [...groups.entries()].sort((a, b) => b[1].total - a[1].total).map(([cat, g]) => {
+    const label = cat ? catLabel(cat) : 'Sin categoría';
+    return `
+      <div class="item">
+        <span class="row"><span class="${cat ? '' : 'over-text'}">${esc(label)}</span><b>${crc(g.total)}</b></span>
+        <span class="small"><span>${g.n === 1 ? '1 compra' : `${g.n} compras`}</span></span>
+        <span class="loose-actions">
+          <button type="button" class="link-btn" data-act="set-filter" data-category="${esc(cat)}">${cat ? 'Ver compras' : 'Ponerles categoría'}</button>
+          ${cat ? `<button type="button" class="link-btn" data-act="new-budget" data-category="${esc(cat)}">Crear presupuesto</button>` : ''}
+        </span>
+      </div>`;
+  }).join('');
+  return `
+    <section class="section">
+      <div class="section-head"><h2>Sin presupuesto</h2><span class="note over-text">${crc(aside.otherLoose)}</span></div>
+      <div class="compare-note">Compras que no entran en ningún presupuesto. Creale uno a la categoría o cambiales la categoría.</div>
+      <div class="card">${rows}</div>
+    </section>`;
+}
+
+/** The month's plan: the salary, and where every colón of it goes. */
+function planCard(d, aside) {
+  const s = d.summary;
+  const rate = s.rate;
+  const { casa, personal } = aside;
+  const hasGoal = !!s.savings && s.toSpend !== null && s.toSpend !== undefined && s.teSobra !== null;
+  const line = (label, minor, { act = '', value = '', cls = '' } = {}) => (act
+    ? `<button type="button" class="row link-row" data-act="${act}" data-value="${value}"><span>${label} ›</span><b>${crc(minor)}</b></button>`
+    : `<div class="row${cls ? ` ${cls}` : ''}"><span>${label}</span><b>${crc(minor)}</b></div>`);
+  const rows = [];
+  if (s.income !== null) rows.push(line('Salario', s.income));
+  if (s.extraIncome) rows.push(line('Otros ingresos', s.extraIncome));
+  if (hasGoal) rows.push(line(`Ahorro${s.savings.currency === 'USD' ? ` <span class="note">${usd(s.savings.minor)}</span>` : ''}`, -s.savings.crc));
+  if (casa) rows.push(line('Casa 2027', -casa.budget, { act: 'open-budgets', value: 'casa' }));
+  if (personal) rows.push(line('Tus presupuestos', -personal.budget, { act: 'open-budgets', value: 'personal' }));
+  if (aside.fixedLoose) rows.push(line('Pagos fijos y cuotas', -aside.fixedLoose));
+  if (aside.over) rows.push(`<div class="row"><span class="over-text">Lo que te pasaste de un presupuesto</span><b class="over-text">${crc(-aside.over)}</b></div>`);
+  if (aside.otherLoose) rows.push(`<div class="row"><span class="over-text">Compras sin presupuesto</span><b class="over-text">${crc(-aside.otherLoose)}</b></div>`);
+  const free = spendable(d); // salary minus savings, every budget in full, fixed payments and what went outside the plan
+  const outside = aside.over + aside.otherLoose;
+  rows.push('<div class="sep"></div>');
+  rows.push(`<div class="row total-row"><span>Sin asignar</span><b class="${free < 0 ? 'over-text' : ''}">${crc(free)}</b></div>`);
+  const meaning = free < 0
+    ? (free + outside >= 0
+      ? `Tu plan cuadraba, pero lo que se salió de él suma ${crc(-free)} más de lo que entra este mes. Eso sale de tu ahorro si no bajás otro presupuesto.`
+      : `Tu plan pide ${crc(-free)} más de lo que entra este mes. Bajá algún presupuesto o el ahorro para que cuadre.`)
+    : free === 0 ? 'Cada colón de tu salario tiene un trabajo.'
+    : 'Esta plata todavía no tiene presupuesto. Podés sumarla a uno o a tu ahorro.';
+  const noCat = [...(personal ? personal.noCategory : []), ...(casa ? casa.noCategory : [])];
+  return `
+    <section class="section">
+      <div class="section-head"><h2>Tu plan del mes</h2></div>
+      <div class="card pad" aria-label="Tu plan del mes">
+        <div style="display:flex;flex-direction:column;gap:12px">${rows.join('')}</div>
+        <div class="note">${esc(meaning)}</div>
+        <div class="note">Los presupuestos cuentan completos desde el día 1. Los pagos fijos y cuotas cuentan solos, sin presupuesto.${s.spend.USD && rate ? ` Dólares a ₡${(rate / 100).toLocaleString('en-US')}.` : ''} No incluye SINPE ni efectivo.</div>
+        ${noCat.length ? `<div class="note">${esc(listNames(noCat))} no ${noCat.length === 1 ? 'tiene' : 'tienen'} categoría. Si lo pagás con la tarjeta, ponele una en Presupuesto para que no cuente dos veces.</div>` : ''}
+        ${aside.overlaps.length ? `<div class="note">${esc(listNames(aside.overlaps))} ${aside.overlaps.length === 1 ? 'comparte' : 'comparten'} categoría con otro presupuesto: cada compra cuenta en uno solo, primero en la casa.</div>` : ''}
+        ${carriedNote(s)}
+        ${editLinks(d)}
+      </div>
+    </section>`;
 }
 
 /** On Inicio: every budget of the month, what went into it and whether she stayed inside. */
@@ -1415,10 +1511,11 @@ function setAside(d) {
     out.total += sum.total;
   }
   // purchases in no budget, split into what was known from day 1 and the rest
-  out.fixedLoose = 0; out.otherLoose = 0;
+  out.fixedLoose = 0; out.otherLoose = 0; out.loose = [];
   for (const e of d.entries) {
     if (e.kind !== 'spend' || claimed.has(e)) continue;
-    if (committed(e)) out.fixedLoose += crcValue(e, s.rate); else out.otherLoose += crcValue(e, s.rate);
+    if (committed(e)) out.fixedLoose += crcValue(e, s.rate);
+    else { out.otherLoose += crcValue(e, s.rate); out.loose.push(e); }
   }
   return out.casa || out.personal ? out : null;
 }
@@ -2210,7 +2307,7 @@ function openForm(kind, key, owner) {
   } else if (kind === 'budget') {
     const b = (d.budgets || []).find((x) => x.match === key);
     state.form = b ? { kind, original: b.match, match: b.match, name: b.name, limit: Math.round(b.limit / 100).toLocaleString('en-US'), error: '' }
-      : { kind, original: '', match: '', name: '', limit: '', error: '' };
+      : { kind, original: '', match: owner || '', name: '', limit: '', error: '' };
   } else {
     const e = d.entries.find((x) => x.source === 'fixed' && x.description === key);
     state.form = e ? { kind, original: e.description, description: e.description, amount: typedAmount(e.minor), currency: e.currency, category: `${e.category}/${e.sub}`, error: '' }
@@ -2601,6 +2698,7 @@ document.addEventListener('click', (ev) => {
   if (a === 'edit-cut') { openForm('cut'); return; }
   if (a === 'edit-savings') { openForm('savings'); return; }
   if (a === 'edit-budget') { openForm('budget', act.dataset.match); return; }
+  if (a === 'new-budget') { openForm('budget', '', act.dataset.category); return; }
   if (a === 'edit-fixed') { openForm('fixed', act.dataset.desc); return; }
   if (a === 'close-form') { state.form = null; renderOverlay(); return; }
   if (a === 'remove-setting' && PLAN_KINDS.includes(state.form.kind)) { removePlan(state.form); return; }
