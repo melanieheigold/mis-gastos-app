@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=25';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=26';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-16 · v25';
+const VERSION = '2026-12-16 · v26';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -1065,6 +1065,50 @@ const CASA_SEED = [
   savePlans();
   save(CASA_SEED_KEY, '1');
 })();
+
+// Second pass with her real numbers (Dec 16). Only a line still exactly as the first pass
+// left it changes; a line she edited or removed stays as she has it. Andres pays the rent,
+// so it leaves her lines; there is no condo fee; súper and cleaning are one trip, so one line.
+const CASA_SEED_V2_KEY = 'mg-casa-seed-v2';
+const CASA_V2 = {
+  remove: ['Alquiler', 'Mantenimiento y arreglos'],
+  amounts: [['Internet', 'CRC', 28990]],
+  merge: { into: ['Súper y limpieza', 'CRC', 300000], from: ['Súper', 'Limpieza y artículos de casa'] },
+};
+(function seedCasaV2() {
+  if (load(CASA_SEED_V2_KEY)) return;
+  const norm = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const v1 = new Map(CASA_SEED.map(([name, currency, amount]) => [norm(name), { currency, minor: amount * 100 }]));
+  const find = (name) => plans.casa.items.find((x) => norm(x.name) === norm(name));
+  const untouched = (it) => {
+    const first = it && v1.get(norm(it.name));
+    const keys = Object.keys(it ? it.amounts || {} : {});
+    return !!first && !it.match && it.currency === first.currency && keys.length === 1 && keys[0] === CASA_FROM && it.amounts[CASA_FROM] === first.minor;
+  };
+  const drop = (it) => { plans.casa.items = plans.casa.items.filter((x) => x !== it); };
+  for (const name of CASA_V2.remove) { const it = find(name); if (untouched(it)) drop(it); }
+  for (const [name, currency, amount] of CASA_V2.amounts) {
+    const it = find(name);
+    if (untouched(it)) Object.assign(it, { currency, amounts: { [CASA_FROM]: amount * 100 } });
+  }
+  const [into, currency, amount] = CASA_V2.merge.into;
+  const parts = CASA_V2.merge.from.map(find);
+  if (!find(into) && parts.every(untouched)) {
+    Object.assign(parts[0], { name: into, currency, amounts: { [CASA_FROM]: amount * 100 } });
+    for (const it of parts.slice(1)) drop(it);
+  }
+  // The downstairs furniture, in two rounds so each lands on its own card payment.
+  const buys = [
+    ['Muebles de abajo, primera parte', 'USD', 3000, '2027-01-15'],
+    ['Muebles de abajo, segunda parte', 'USD', 3000, '2027-02-15'],
+  ];
+  for (const [name, currency, amount, due] of buys) {
+    if (plans.bills.some((b) => b.owner === 'casa' && norm(b.name) === norm(name))) continue;
+    plans.bills.push({ id: newId(), owner: 'casa', name, minor: amount * 100, currency, due, link: null, linkName: '', paid: false });
+  }
+  savePlans();
+  save(CASA_SEED_V2_KEY, '1');
+})();
 const casaOpen = (cycle) => cycle >= CASA_FROM && !familyMode();
 
 /** The month (cycle) a date falls in, by the card's cut day: the same rule as purchases. */
@@ -1312,7 +1356,7 @@ function billMeta(b) {
   const bits = [];
   if (b.paid) bits.push(b.link ? `Pagado · ${b.linkName || 'con un movimiento'}` : 'Pagado fuera de la tarjeta');
   else {
-    if (b.due) bits.push(`Vence ${shortDate(b.due)}`);
+    if (b.due) bits.push(`${b.owner === 'casa' ? 'Para el' : 'Vence'} ${shortDate(b.due)}`);
     if (b.link) bits.push(`Ya registrado: ${b.linkName || 'un movimiento'}`);
     if (!b.due && !b.link) bits.push('Sin pagar');
   }
