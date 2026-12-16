@@ -351,3 +351,9 @@ button.item > span.quad { display: grid; }
 .sub-item { display: flex; flex-direction: column; gap: 6px; padding: 6px 0; min-height: 36px; }
 .sub-item .bar { display: block; height: 4px; }
 .cat-btn .row .note, .sub-item .note { font-weight: 400; }
+.link-row { width: 100%; min-height: 0; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.link-row span:first-child { color: var(--accent); }
+.link-row b { color: inherit; }
+.total-row { font-size: 17px; }
+.total-row b { font-weight: 700; }
+.plain-card { width: 100%; padding: 4px 16px; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
