@@ -675,6 +675,7 @@ function planCard(d, aside) {
   if (s.extraIncome) rows.push(line('Otros ingresos', s.extraIncome));
   if (hasGoal) rows.push(line(`Ahorro${s.savings.currency === 'USD' ? ` <span class="note">${usd(s.savings.minor)}</span>` : ''}`, -s.savings.crc));
   if (casa) rows.push(line('Casa 2027', -casa.budget, { act: 'open-budgets', value: 'casa' }));
+  if (aside.partner && aside.partner.topUp) rows.push(line(`Para el ahorro de ${esc(aside.partner.name)}`, -aside.partner.topUp, { act: 'open-budgets', value: 'casa' }));
   if (personal) rows.push(line('Tus presupuestos', -personal.budget, { act: 'open-budgets', value: 'personal' }));
   if (aside.fixedLoose) rows.push(line('Pagos fijos y cuotas', -aside.fixedLoose));
   if (aside.over) rows.push(`<div class="row"><span class="over-text">Lo que te pasaste de un presupuesto</span><b class="over-text">${crc(-aside.over)}</b></div>`);
@@ -1282,6 +1283,9 @@ const CASA_V4 = [['Teléfono', 'CRC', 34000], ['Gasolina', 'CRC', 50000]];
     if (plans.casa.items.some((it) => norm(it.name) === norm(name))) continue;
     plans.casa.items.push({ id: newId(), name, currency, match: '', amounts: { [CASA_FROM]: amount * 100 } });
   }
+  // 50/50 with Andres: he pays the rent, she pays the house lines; if hers come to less,
+  // half the difference goes to his savings so both put in the same.
+  if (!plans.casa.partner) plans.casa.partner = { name: 'Andres', pays: 'el alquiler', currency: 'USD', minor: 150000 };
   savePlans();
   save(CASA_SEED_V4_KEY, '1');
 })();
@@ -1509,6 +1513,23 @@ function casaLines(d) {
   }).filter((x) => x.amount !== null);
 }
 
+/**
+ * 50/50 with the person who pays the rent. Both should put the same into the house: his rent
+ * plus her house lines, split in two. Her lines count at their budget, or at what she spent
+ * if she went over. When hers come to less than his rent, half the difference is what goes to
+ * his savings: then each has put in exactly half. The app only works it out; she moves the money.
+ */
+function partnerShare(d, lines) {
+  const p = plans.casa.partner;
+  if (!p || !casaOpen(d.cycle)) return null;
+  const rent = convert(p.minor, p.currency, 'CRC', d.summary.rate);
+  if (rent === null || lines.some((l) => l.limit === null)) return null;
+  const planned = lines.reduce((n, l) => n + Math.max(l.limit, l.spent), 0);
+  const paid = lines.reduce((n, l) => n + l.spent, 0);
+  const half = (x) => Math.max(0, Math.round((rent - x) / 2 / 100) * 100);
+  return { name: p.name, pays: p.pays, rent, rentText: p.currency === 'USD' ? usd(p.minor) : crc(p.minor), planned, paid, topUp: half(planned), topUpNow: half(paid), each: Math.round((rent + planned) / 2) };
+}
+
 const matchKeys = (match) => String(match || '').split(';').map((k) => k.trim()).filter(Boolean);
 const matches = (keys, e) => keys.some((k) => k === e.category || k === `${e.category}/${e.sub}`);
 
@@ -1558,6 +1579,7 @@ function setAside(d) {
     if (committed(e)) out.fixedLoose += crcValue(e, s.rate);
     else { out.otherLoose += crcValue(e, s.rate); out.loose.push(e); }
   }
+  out.partner = out.casa ? partnerShare(d, out.lines.filter((l) => l.kind === 'casa')) : null;
   return out.casa || out.personal ? out : null;
 }
 
@@ -1566,7 +1588,27 @@ const listNames = (names) => (names.length < 2 ? names.join('') : `${names.slice
 /** What she can spend: te sobra minus the savings goal and what is left of every budget. */
 function spendable(d) {
   const a = setAside(d);
-  return leftToSpend(d.summary) - (a ? a.total : 0);
+  return leftToSpend(d.summary) - (a ? a.total + (a.partner ? a.partner.topUp : 0) : 0);
+}
+
+/** In Casa: the 50/50 with the person who pays the rent, and what goes to his savings. */
+function partnerCard(d, lines) {
+  const p = partnerShare(d, lines);
+  if (!p) return '';
+  return `
+    <section class="section">
+      <div class="section-head"><h2>50/50 con ${esc(p.name)}</h2></div>
+      <div class="card pad" aria-label="${esc(`50/50 con ${p.name}`)}">
+        <div class="row"><span>${esc(p.name)} pone ${esc(p.pays)} <span class="note">${esc(p.rentText)}</span></span><b>${crc(p.rent)}</b></div>
+        <div class="row"><span>Vos ponés los gastos de la casa</span><b>${crc(p.planned)}</b></div>
+        <div class="sep"></div>
+        <div class="row total-row"><span>Para el ahorro de ${esc(p.name)}</span><b>${p.topUp ? crc(p.topUp) : '₡0'}</b></div>
+        <div class="note">${p.topUp
+          ? `Con eso cada uno pone ${crc(p.each)} este mes. Ya cuenta en tu plan del mes en Inicio. La app solo hace la cuenta: la transferencia la hacés vos.`
+          : 'Ya ponés la mitad o más, así que no le toca nada a su ahorro este mes.'}</div>
+        <div class="note">Se calcula con tus presupuestos de la casa. Si al cierre gastaste menos en alguno, a su ahorro le toca la mitad de lo que no gastaste.</div>
+      </div>
+    </section>`;
 }
 
 function presupuestoCasa(d) {
@@ -1604,6 +1646,7 @@ function presupuestoCasa(d) {
       <div class="sep"></div>
       <div class="row"><span>Compras de la mudanza sin pagar</span><b class="${unpaid.length ? 'over-text' : ''}">${unpaid.length ? `${unpaid.length} · ${esc(unpaidText)}` : 'ninguna'}</b></div>
     </section>
+    ${partnerCard(d, lines)}
     <section class="section">
       <div class="section-head"><h2>Gastos mensuales de la casa</h2></div>
       <button type="button" class="add-row" data-act="edit-casa-item" data-id="">+ Gasto de la casa</button>
