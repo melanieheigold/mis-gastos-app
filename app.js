@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=29';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=30';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-16 · v29';
+const VERSION = '2026-12-16 · v30';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -1286,7 +1286,7 @@ const CASA_V4 = [['Teléfono', 'CRC', 34000], ['Gasolina', 'CRC', 50000]];
   // Her household split as she set it on Dec 16: Andres pays the rent, 50/50, and what she is
   // short goes to his savings. Only a starting value: all of it is changed in Casa (splitForm).
   if (!plans.casa.split && plans.casa.items.length) {
-    plans.casa.split = { mode: 'even', name: 'Andres', pays: 'el alquiler', currency: 'USD', minor: 150000, myPct: 50, gapTo: 'savings' };
+    plans.casa.split = { mode: 'even', pays: 'el alquiler', currency: 'USD', minor: 150000, myPct: 50 };
   }
   savePlans();
   save(CASA_SEED_V4_KEY, '1');
@@ -1526,9 +1526,9 @@ function casaLines(d) {
 const SPLIT_MODES = [['even', '50/50'], ['ratio', 'Por porcentaje'], ['solo', 'No se divide']];
 function splitSetting() {
   const sp = plans.casa.split;
-  if (!sp || sp.mode === 'solo' || !String(sp.name || '').trim()) return { mode: 'solo' };
+  if (!sp || sp.mode === 'solo') return { mode: 'solo' };
   const myPct = sp.mode === 'ratio' ? Math.min(99, Math.max(1, Math.round(Number(sp.myPct) || 50))) : 50;
-  return { mode: sp.mode === 'ratio' ? 'ratio' : 'even', name: String(sp.name).trim(), pays: String(sp.pays || '').trim(), currency: sp.currency === 'USD' ? 'USD' : 'CRC', minor: Number(sp.minor) || 0, myPct, gapTo: sp.gapTo === 'partner' ? 'partner' : 'savings' };
+  return { mode: sp.mode === 'ratio' ? 'ratio' : 'even', pays: String(sp.pays || '').trim(), currency: sp.currency === 'USD' ? 'USD' : 'CRC', minor: Number(sp.minor) || 0, myPct };
 }
 function partnerShare(d, lines) {
   if (!casaOpen(d.cycle) || lines.some((l) => l.limit === null)) return null;
@@ -1548,8 +1548,9 @@ function partnerShare(d, lines) {
     ...sp, theirPct: 100 - sp.myPct, theirs, theirsText: sp.currency === 'USD' ? usd(sp.minor) : crc(sp.minor),
     planned, paid, total, myPart, theirPart: total - myPart,
     topUp: Math.max(0, diff), ahead: Math.max(0, -diff), topUpNow: Math.max(0, short(paid)),
-    label: sp.gapTo === 'partner' ? `Para ${sp.name}` : `Para el ahorro de ${sp.name}`,
-    title: sp.mode === 'even' ? `50/50 con ${sp.name}` : `${sp.myPct}/${100 - sp.myPct} con ${sp.name}`,
+    // no names on screen (her wish, Dec 16): the other person is "la otra parte"
+    label: 'Para quedar parejos',
+    title: sp.mode === 'even' ? '50/50 de la casa' : `${sp.myPct}/${100 - sp.myPct} de la casa`,
     partWord: sp.mode === 'even' ? 'tu mitad' : `tu ${sp.myPct}%`,
   };
 }
@@ -1626,12 +1627,12 @@ function partnerCard(d, lines) {
       <div class="section-head"><h2>Quién pone qué</h2></div>
       <div class="card pad" aria-label="Quién pone qué">
         <div class="row"><span>Los gastos de la casa los ponés vos</span><b>${crc(p.planned)}</b></div>
-        <div class="note">No se divide con nadie. Si compartís la casa, podés poner con quién y cómo se divide.</div>
+        <div class="note">No se divide con nadie. Si compartís la casa, podés poner cómo se divide.</div>
         ${change}
       </div>
     </section>`;
   }
-  const name = esc(p.name);
+  const other = 'la otra parte';
   const status = p.topUp
     ? `<p class="pill warn split-status">Todavía no están parejos: te faltan ${crc(p.topUp)} para ${esc(p.partWord)}</p>`
     : p.ahead
@@ -1639,21 +1640,21 @@ function partnerCard(d, lines) {
       : `<p class="pill ok split-status">Están parejos${p.mode === 'even' ? `: cada uno pone ${crc(p.myPart)}` : ''}</p>`;
   const parts = p.mode === 'even'
     ? `cada uno pone ${crc(p.myPart)} este mes`
-    : `vos ponés ${crc(p.myPart)} (${p.myPct}%) y ${name} ${crc(p.theirPart)} (${p.theirPct}%) este mes`;
+    : `vos ponés ${crc(p.myPart)} (${p.myPct}%) y ${other} ${crc(p.theirPart)} (${p.theirPct}%) este mes`;
   const after = p.topUp
     ? `Con eso ${parts}. Ya cuenta en tu plan del mes en Inicio. La app solo hace la cuenta: la transferencia la hacés vos.`
     : p.ahead
-      ? `Si ${name} pone esa diferencia, ${parts}. La app solo hace la cuenta y no lo suma a tu plan.`
+      ? `Si ${other} pone esa diferencia, ${parts}. La app solo hace la cuenta y no lo suma a tu plan.`
       : `Así ${parts}.`;
   return `
     <section class="section">
       <div class="section-head"><h2>${esc(p.title)}</h2></div>
       <div class="card pad" aria-label="${esc(p.title)}">
         ${status}
-        <div class="row"><span>${p.minor ? `${name} pone ${esc(p.pays || 'su parte')}${p.currency === 'USD' ? ` <span class="note">${esc(p.theirsText)}</span>` : ''}` : `${name} no pone un monto fijo`}</span><b>${crc(p.theirs)}</b></div>
+        <div class="row"><span>${p.minor ? `La otra parte pone ${esc(p.pays || 'su parte')}${p.currency === 'USD' ? ` <span class="note">${esc(p.theirsText)}</span>` : ''}` : 'La otra parte no pone un monto fijo'}</span><b>${crc(p.theirs)}</b></div>
         <div class="row"><span>Vos ponés los gastos de la casa</span><b>${crc(p.planned)}</b></div>
         <div class="sep"></div>
-        ${p.ahead ? `<div class="row total-row"><span>A ${name} le falta para su parte</span><b>${crc(p.ahead)}</b></div>`
+        ${p.ahead ? `<div class="row total-row"><span>Le falta a la otra parte</span><b>${crc(p.ahead)}</b></div>`
           : p.topUp ? `<div class="row total-row"><span>${esc(p.label)}</span><b>${crc(p.topUp)}</b></div>` : ''}
         <div class="note">${after}</div>
         ${p.topUp ? `<div class="note">Se calcula con tus presupuestos de la casa. Si al cierre gastaste menos en alguno, cambia la cuenta: con lo que llevás gastado hoy serían ${crc(p.topUpNow)}.</div>` : ''}
@@ -1920,7 +1921,6 @@ function planFormParts(f) {
   }
   if (f.kind === 'split') {
     const pick = (act, value, label, on) => `<button type="button" class="pick ${on ? 'current' : ''}" data-act="${act}" data-value="${value}" aria-pressed="${on}">${esc(label)}</button>`;
-    const who = f.name.trim() || 'la otra persona';
     return {
       title: 'Cómo se divide la casa',
       sub: 'Vale para todos los meses de la casa',
@@ -1928,19 +1928,14 @@ function planFormParts(f) {
         <div class="pick-row seg-row" role="group" aria-label="Cómo se divide">${SPLIT_MODES.map(([v, l]) => pick('split-mode', v, l, f.mode === v)).join('')}</div>
         <input type="hidden" name="mode" value="${esc(f.mode)}">
         ${f.mode === 'solo' ? '<p class="note">Vos ponés todos los gastos de la casa. No se hace ninguna cuenta con otra persona.</p>' : `
-        <label class="lbl" for="f-name">Con quién</label>
-        <input id="f-name" class="field" name="name" maxlength="30" autocomplete="off" placeholder="Por ejemplo: Ana" value="${esc(f.name)}">
-        <label class="lbl" for="f-pays">Qué pone esa persona</label>
+        <label class="lbl" for="f-pays">Qué pone la otra parte</label>
         <input id="f-pays" class="field" name="pays" maxlength="40" autocomplete="off" placeholder="Por ejemplo: el alquiler" value="${esc(f.pays)}">
         ${amountField(f, 'Por mes. 0 si no pone nada')}
         ${f.mode === 'ratio' ? `
         <label class="lbl" for="f-pct">Tu parte, en %</label>
         <input id="f-pct" class="field" name="pct" inputmode="numeric" autocomplete="off" placeholder="Por ejemplo: 60" value="${esc(f.pct)}">
         <p class="note">Por ejemplo, si ganás el 60% de lo que ganan entre los dos, poné 60.</p>` : ''}
-        <div class="pick-label">Si te falta para tu parte, la diferencia va a</div>
-        <div class="pick-row seg-row" role="group" aria-label="La diferencia va a">${pick('split-gap', 'savings', `El ahorro de ${who}`, f.gapTo === 'savings')}${pick('split-gap', 'partner', who, f.gapTo === 'partner')}</div>
-        <input type="hidden" name="gapTo" value="${esc(f.gapTo)}">
-        <p class="note">La app solo hace la cuenta. No mueve plata.</p>`}`,
+        <p class="note">Si te falta para tu parte, la diferencia sale en tu plan del mes como "Para quedar parejos". La app solo hace la cuenta. No mueve plata.</p>`}`,
       extra: '',
     };
   }
@@ -2018,14 +2013,13 @@ function readPlanForm(form, f) {
   if (f.kind === 'split') {
     Object.assign(f, splitValues(form));
     if (f.mode === 'solo') return { done: 'Guardado', local: () => { plans.casa.split = { ...(plans.casa.split || {}), mode: 'solo' }; } };
-    if (!f.name) return { error: 'Escribí con quién dividís la casa.' };
     const minor = f.amount === '' ? 0 : parseTyped(f.amount);
     if (minor === null || minor < 0) return { error: 'Escribí cuánto pone por mes, solo con números, por ejemplo 1,500. Si no pone nada, dejalo vacío.' };
     const pct = Number(f.pct);
     if (f.mode === 'ratio' && !(Number.isInteger(pct) && pct >= 1 && pct <= 99)) return { error: 'Tu parte debe ser un número entero entre 1 y 99.' };
     return {
       done: 'Guardado',
-      local: () => { plans.casa.split = { mode: f.mode, name: f.name, pays: f.pays, currency: f.currency, minor, myPct: f.mode === 'ratio' ? pct : 50, gapTo: f.gapTo }; },
+      local: () => { plans.casa.split = { mode: f.mode, pays: f.pays, currency: f.currency, minor, myPct: f.mode === 'ratio' ? pct : 50 }; },
     };
   }
   Object.assign(f, { name: v('name'), amount: v('amount'), currency: v('currency'), match: v('match') });
@@ -2851,9 +2845,9 @@ document.addEventListener('click', (ev) => {
   if (a === 'edit-reserve') { openForm('reserve', act.dataset.id); return; }
   if (a === 'edit-casa-item') { openForm('casaItem', act.dataset.id); return; }
   if (a === 'edit-split') { openForm('split'); return; }
-  if (a === 'split-mode' || a === 'split-gap') {
+  if (a === 'split-mode') {
     const el = document.getElementById('setting-form');
-    Object.assign(state.form, splitValues(new FormData(el)), a === 'split-mode' ? { mode: act.dataset.value } : { gapTo: act.dataset.value }, { error: '' });
+    Object.assign(state.form, splitValues(new FormData(el)), { mode: act.dataset.value }, { error: '' });
     renderOverlay();
     return;
   }
