@@ -360,3 +360,4 @@ button.item > span.quad { display: grid; }
 .plan-status { font-size: 15px; line-height: 20px; font-weight: 500; }
 .loose-actions { display: flex; gap: 20px; }
 .loose-actions .link-btn { min-height: 32px; }
+.split-status { margin: 0; align-self: flex-start; }
