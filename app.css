@@ -343,3 +343,8 @@ button.item > span.quad { display: grid; }
 .trip-month { line-height: 18px; }
 .mov.paid .mov-name { color: var(--muted); }
 .screen > .seg-row { margin-top: -8px; }
+
+/* "En qué se fue": Ya cobrado / Por cobrar */
+.split-head { padding-top: 12px; }
+.later-item .row { font-size: 15px; }
+.later-name { font-weight: 500; }

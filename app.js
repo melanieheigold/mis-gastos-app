@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=23';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=24';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-15 · v23';
+const VERSION = '2026-12-16 · v24';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -402,9 +402,11 @@ function paceBlock(d) {
 }
 
 /**
- * Spend per category in the month before, counted up to the same day of the month when
- * the month on screen is still running (so 5 days are compared with 5 days), whole
- * otherwise. Fixed expenses and cuotas always count. Null when that month is not loaded.
+ * What the month before had already been charged, per category, by the same day of its
+ * month when the month on screen is still running (so 5 days are compared with 5 days),
+ * the whole month otherwise. Counted by date, the same way as "Ya cobrado", so a loan
+ * that is only due on the 15th never makes the 1st look expensive. Null when that month
+ * is not loaded.
  */
 function previousTotals(d) {
   const p = state.prev;
@@ -415,17 +417,112 @@ function previousTotals(d) {
   const totals = new Map();
   for (const e of p.entries) {
     if (e.kind !== 'spend') continue;
-    if (!committed(e) && dayNumber(e.date) - dayNumber(p.range[0]) > upTo) continue;
+    if (dayNumber(e.date) - dayNumber(p.range[0]) > upTo) continue;
     totals.set(e.category || '', (totals.get(e.category || '') || 0) + crcValue(e, p.summary.rate));
   }
-  return { totals, running, name: monthName(p.cycle) };
+  return { totals, running, days: running ? upTo + 1 : null, name: monthName(p.cycle) };
 }
 
-/** `↑ ₡42,000` in orange (more than last month) or `↓ ₡12,000` in green; nothing under ₡1,000. */
-function deltaTag(now, before) {
+/** `↑ ₡42,000` in orange (more than last month) or `↓ ₡12,000` in green; nothing under ₡1,000 (or `min`). */
+function deltaTag(now, before, min = 100000) {
   const diff = now - before;
-  if (Math.abs(diff) < 100000) return '';
+  if (Math.abs(diff) < min) return '';
   return `<span class="delta ${diff > 0 ? 'up' : 'down'}">${diff > 0 ? '↑' : '↓'} ${crc(Math.abs(diff))}</span>`;
+}
+
+/** Days from the start of the month before a comparison with last month means something. */
+const COMPARE_FROM_DAY = 5;
+
+/**
+ * "En qué se fue", in two parts so a big payment that is not due yet does not look like
+ * money already spent:
+ * - Ya cobrado: what has a date up to today, by category, with its subcategories shown
+ *   right away (tap one to see its purchases).
+ * - Por cobrar: fixed payments and cuotas dated later in the month. They already count in
+ *   "Podés gastar" above, so they are listed one by one with the day they are due.
+ * A month that is over has only the first part. The comparison with last month counts
+ * the same way (by date) and shows only once enough of the month has passed.
+ */
+function whereItWent(d) {
+  const rate = d.summary.rate;
+  const today = todayIso();
+  const running = d.cycle === state.current && today >= d.range[0] && today <= d.range[1];
+  const spends = d.entries.filter((e) => e.kind === 'spend');
+  const later = running ? spends.filter((e) => e.date > today).sort((a, b) => (a.date < b.date ? -1 : 1)) : [];
+  const charged = running ? spends.filter((e) => e.date <= today) : spends;
+
+  const groups = new Map();
+  for (const e of charged) {
+    const cat = e.category || '';
+    const g = groups.get(cat) || { total: 0, subs: new Map() };
+    const v = crcValue(e, rate);
+    g.total += v;
+    const sub = e.category ? e.sub || '' : '';
+    g.subs.set(sub, (g.subs.get(sub) || 0) + v);
+    groups.set(cat, g);
+  }
+  const sorted = [...groups.entries()].sort((a, b) => b[1].total - a[1].total);
+  const chargedTotal = sorted.reduce((n, [, g]) => n + g.total, 0);
+  const laterTotal = later.reduce((n, e) => n + crcValue(e, rate), 0);
+  const total = chargedTotal + laterTotal;
+  const max = Math.max(1, ...sorted.map(([, g]) => g.total));
+
+  const before = previousTotals(d);
+  const compare = before && (!before.running || before.days >= COMPARE_FROM_DAY) ? before : null;
+  const beforeTotal = compare ? [...compare.totals.values()].reduce((n, v) => n + v, 0) : 0;
+
+  const subName = (s) => (s ? SUB_LABELS[s] || s : 'Sin subcategoría');
+  const catRows = sorted.map(([cat, g]) => {
+    const label = cat ? catLabel(cat) : 'Sin categoría';
+    const subs = [...g.subs.entries()].sort((a, b) => b[1] - a[1]);
+    const showSubs = cat && !(subs.length === 1 && subs[0][0] === '');
+    const prev = compare ? compare.totals.get(cat) || 0 : 0;
+    const delta = compare ? deltaTag(g.total, prev, 500000) : '';
+    return `
+    <div class="item">
+      <button type="button" class="cat-btn" data-act="set-filter" data-category="${esc(cat)}" aria-label="${esc(`Ver las compras de ${label}`)}">
+        <span class="row"><span class="cat-name ${cat ? '' : 'over-text'}">${esc(label)}</span><b>${crc(g.total)}</b></span>
+        <span class="bar"><i style="width:${Math.max(2, Math.round((Math.max(0, g.total) / max) * 100))}%"></i></span>
+        ${delta ? `<span class="small delta-row"><span>${compare.running ? `Al mismo día de ${esc(compare.name)}` : `En ${esc(compare.name)}`}: ${crc(prev)}</span>${delta}</span>` : ''}
+      </button>
+      ${showSubs ? `<div class="subs">${subs.map(([s, v]) => `<button type="button" class="row sub-row sub-btn" data-act="set-filter" data-category="${esc(cat)}" data-sub="${esc(s)}" aria-label="${esc(`Ver las compras de ${subName(s)}`)}"><span>${esc(subName(s))}</span><span>${crc(v)} ›</span></button>`).join('')}</div>` : ''}
+    </div>`;
+  }).join('');
+
+  const laterRows = later.map((e) => {
+    const where = e.category ? catLabel(e.category) : 'Sin categoría';
+    return `
+    <div class="item later-item">
+      <span class="row"><span class="later-name">${esc(prettyName(e.description || e.sub || where))}</span><b>${crc(crcValue(e, rate))}</b></span>
+      <span class="small"><span>${esc(where)} · vence el ${esc(shortDate(e.date))}</span><span>${e.currency === 'USD' ? esc(usd(e.minor)) : ''}</span></span>
+    </div>`;
+  }).join('');
+
+  const compareLine = compare
+    ? `<div class="compare-note">${compare.running ? `Al mismo día de ${esc(compare.name)} te habían cobrado` : `En ${esc(compare.name)} gastaste`} ${crc(beforeTotal)} ${deltaTag(chargedTotal, beforeTotal)}</div>`
+    : '';
+  const empty = '<div class="item note">Todavía no hay gastos en este ciclo.</div>';
+
+  if (!running || !later.length) {
+    return `
+    <section class="section">
+      <div class="section-head"><h2>En qué se fue</h2><span class="note">${crc(total)}</span></div>
+      ${running ? '<div class="compare-note">Lo que ya te cobraron en este ciclo.</div>' : ''}
+      ${compareLine}
+      <div class="card">${catRows || empty}</div>
+    </section>`;
+  }
+  return `
+    <section class="section">
+      <div class="section-head"><h2>En qué se fue</h2><span class="note">${crc(total)}</span></div>
+      <div class="compare-note">${crc(chargedTotal)} ya cobrado y ${crc(laterTotal)} por cobrar este ciclo.</div>
+      <div class="group-label split-head"><b>Ya cobrado</b><span>${crc(chargedTotal)}</span></div>
+      ${compareLine}
+      <div class="card">${catRows || '<div class="item note">Todavía no te han cobrado nada en este ciclo.</div>'}</div>
+      <div class="group-label split-head"><b>Por cobrar</b><span>${crc(laterTotal)}</span></div>
+      <div class="compare-note">Pagos fijos y cuotas que vencen más adelante. Ya están descontados de lo que podés gastar.</div>
+      <div class="card">${laterRows}</div>
+    </section>`;
 }
 
 function inicio(d) {
@@ -450,40 +547,6 @@ function inicio(d) {
 
   if (hasGoal) rows.push(`<div class="row"><span>Ahorro apartado${s.savings.currency === 'USD' ? ` <span class="note">${usd(s.savings.minor)}</span>` : ''}</span><b>${crc(-s.savings.crc)}</b></div>`);
 
-  // where it went: every category (so the rows add up to the total), tap for subcategories
-  const groups = new Map();
-  for (const e of d.entries) {
-    if (e.kind !== 'spend') continue;
-    const cat = e.category || '';
-    const g = groups.get(cat) || { total: 0, subs: new Map() };
-    const v = crcValue(e, rate);
-    g.total += v;
-    const sub = e.category ? e.sub : '';
-    g.subs.set(sub, (g.subs.get(sub) || 0) + v);
-    groups.set(cat, g);
-  }
-  const sorted = [...groups.entries()].sort((a, b) => b[1].total - a[1].total);
-  const total = sorted.reduce((n, [, g]) => n + g.total, 0);
-  const max = Math.max(1, ...sorted.map(([, g]) => g.total));
-  const pct = (v) => (total > 0 ? `${Math.round((v / total) * 100)}%` : '');
-  const before = previousTotals(d);
-  const beforeTotal = before ? [...before.totals.values()].reduce((n, v) => n + v, 0) : 0;
-  const topRows = sorted.map(([cat, g]) => {
-    const label = cat ? catLabel(cat) : 'Sin categoría';
-    const open = state.open.has(cat);
-    const subs = [...g.subs.entries()].sort((a, b) => b[1] - a[1]);
-    const detail = open ? `<div class="subs">${subs.map(([s, v]) => `<button type="button" class="row sub-row sub-btn" data-act="set-filter" data-category="${esc(cat)}" data-sub="${esc(s)}" aria-label="${esc(`Ver las compras de ${s ? SUB_LABELS[s] || s : 'sin categoría'}`)}"><span>${esc(s ? SUB_LABELS[s] || s : 'Sin categoría')}</span><span>${crc(v)} ›</span></button>`).join('')}</div>` : '';
-    return `
-    <div class="item">
-      <button type="button" class="cat-btn" data-act="toggle" data-cat="${esc(cat)}" aria-expanded="${open}">
-        <span class="row"><span class="cat-name ${cat ? '' : 'over-text'}"><svg class="chev ${open ? 'open' : ''}" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>${esc(label)}</span><b>${crc(g.total)} <span class="note pct">${pct(g.total)}</span></b></span>
-        <span class="bar"><i style="width:${Math.max(2, Math.round((Math.max(0, g.total) / max) * 100))}%"></i></span>
-        ${before && deltaTag(g.total, before.totals.get(cat) || 0) ? `<span class="small delta-row"><span>${before.running ? `Al mismo día de ${esc(before.name)}` : `En ${esc(before.name)}`}: ${crc(before.totals.get(cat) || 0)}</span>${deltaTag(g.total, before.totals.get(cat) || 0)}</span>` : ''}
-      </button>
-      ${detail}
-    </div>`;
-  }).join('');
-
   return `
     ${header(cap(monthName(d.cycle)), `Ciclo ${shortDate(d.range[0])} – ${shortDate(d.range[1])}`)}
     <section class="card pad" aria-label="Te sobra">
@@ -502,11 +565,7 @@ function inicio(d) {
     ${cutCard(d)}
     ${reviewCard(d)}
     ${tripCard(d)}
-    <section class="section">
-      <div class="section-head"><h2>En qué se fue</h2><span class="note">${crc(total)}</span></div>
-      ${before ? `<div class="compare-note">${before.running ? `Comparado con ${esc(before.name)} al mismo día del mes` : `Comparado con ${esc(before.name)}`}: ${crc(beforeTotal)} ${deltaTag(total, beforeTotal)}</div>` : ''}
-      <div class="card">${topRows || '<div class="item note">Todavía no hay gastos en este ciclo.</div>'}</div>
-    </section>
+    ${whereItWent(d)}
     ${homeScreenHelp()}
     ${syncLine(d)}`;
 }
