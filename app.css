@@ -348,3 +348,6 @@ button.item > span.quad { display: grid; }
 .split-head { padding-top: 12px; }
 .later-item .row { font-size: 15px; }
 .later-name { font-weight: 500; }
+.sub-item { display: flex; flex-direction: column; gap: 6px; padding: 6px 0; min-height: 36px; }
+.sub-item .bar { display: block; height: 4px; }
+.cat-btn .row .note, .sub-item .note { font-weight: 400; }

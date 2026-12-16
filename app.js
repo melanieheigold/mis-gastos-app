@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=24';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=25';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-16 · v24';
+const VERSION = '2026-12-16 · v25';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -349,18 +349,16 @@ function goalBlock(d) {
   if (g.crc === null) return `<div class="goal"><div class="small"><span>Meta de ahorro: ${label} al mes</span><span>falta el tipo de cambio</span></div></div>`;
   const short = g.crc - s.teSobra; // > 0: the month does not cover the goal
   const running = d.cycle === state.current;
-  const covered = Math.max(0, Math.min(100, Math.round((Math.max(0, s.teSobra) / g.crc) * 100)));
-  // said plainly: the number above already leaves the savings out, so "vas bien" alone read as a promise
+  // no bar here: "already put aside" drew a full bar on day 1, which read as a month used up
   const status = short <= 0
     ? (running ? 'Ya está apartado' : 'Lo cumpliste')
-    : (running ? `Alcanza para ${crc(Math.max(0, s.teSobra))}` : `Te faltaron ${crc(short)}`);
+    : (running ? `Te faltan ${crc(short)}` : `Te faltaron ${crc(short)}`);
   const explain = short <= 0
-    ? (running ? `El número de arriba ya descuenta los ${label}: es lo que podés gastar sin tocar el ahorro.` : '')
-    : (running ? `Con lo que ya gastaste, te faltan ${crc(short)} para apartar los ${label} completos. Por eso el número de arriba sale en negativo.` : '');
+    ? (running ? `Ya está restado del número de arriba.` : '')
+    : (running ? `Con lo que ya gastaste no alcanza para apartar los ${label} completos; por eso el número de arriba sale en negativo.` : '');
   return `
     <div class="goal">
       <div class="small"><span>Ahorro del mes: <b>${label}</b></span><span class="${short > 0 ? 'over-text' : 'good-text'}">${status}</span></div>
-      <div class="bar ${short > 0 ? 'over' : 'good'}" role="img" aria-label="${esc(`Ahorro apartado al ${covered}%`)}"><i style="width:${Math.max(2, covered)}%"></i></div>
       ${explain ? `<div class="note">${esc(explain)}</div>` : ''}
     </div>`;
 }
@@ -465,27 +463,39 @@ function whereItWent(d) {
   const chargedTotal = sorted.reduce((n, [, g]) => n + g.total, 0);
   const laterTotal = later.reduce((n, e) => n + crcValue(e, rate), 0);
   const total = chargedTotal + laterTotal;
-  const max = Math.max(1, ...sorted.map(([, g]) => g.total));
-
   const before = previousTotals(d);
   const compare = before && (!before.running || before.days >= COMPARE_FROM_DAY) ? before : null;
   const beforeTotal = compare ? [...compare.totals.values()].reduce((n, v) => n + v, 0) : 0;
 
   const subName = (s) => (s ? SUB_LABELS[s] || s : 'Sin subcategoría');
+  // A bar only means something against a budget: how much of it is used. Without one,
+  // just the amount (a bar scaled to the biggest category was always full on day 1).
+  const budgets = d.budgets || [];
+  const budgetFor = (key) => budgets.find((b) => b.match === key && b.limit > 0);
+  const budgetBar = (spent, b) => {
+    const over = spent > b.limit;
+    const pct = Math.min(100, Math.round((Math.max(0, spent) / b.limit) * 100));
+    return `<span class="bar ${over ? 'over' : ''}" role="img" aria-label="${esc(`${pct}% del presupuesto`)}"><i style="width:${Math.max(2, pct)}%"></i></span>`;
+  };
+  const ofBudget = (spent, b) => (b ? ` <span class="note">de ${crc(b.limit)}</span>` : '');
   const catRows = sorted.map(([cat, g]) => {
     const label = cat ? catLabel(cat) : 'Sin categoría';
     const subs = [...g.subs.entries()].sort((a, b) => b[1] - a[1]);
     const showSubs = cat && !(subs.length === 1 && subs[0][0] === '');
     const prev = compare ? compare.totals.get(cat) || 0 : 0;
     const delta = compare ? deltaTag(g.total, prev, 500000) : '';
+    const catBudget = cat ? budgetFor(cat) : null;
     return `
     <div class="item">
       <button type="button" class="cat-btn" data-act="set-filter" data-category="${esc(cat)}" aria-label="${esc(`Ver las compras de ${label}`)}">
-        <span class="row"><span class="cat-name ${cat ? '' : 'over-text'}">${esc(label)}</span><b>${crc(g.total)}</b></span>
-        <span class="bar"><i style="width:${Math.max(2, Math.round((Math.max(0, g.total) / max) * 100))}%"></i></span>
+        <span class="row"><span class="cat-name ${cat ? '' : 'over-text'}">${esc(label)}</span><b>${crc(g.total)}${ofBudget(g.total, catBudget)}</b></span>
+        ${catBudget ? budgetBar(g.total, catBudget) : ''}
         ${delta ? `<span class="small delta-row"><span>${compare.running ? `Al mismo día de ${esc(compare.name)}` : `En ${esc(compare.name)}`}: ${crc(prev)}</span>${delta}</span>` : ''}
       </button>
-      ${showSubs ? `<div class="subs">${subs.map(([s, v]) => `<button type="button" class="row sub-row sub-btn" data-act="set-filter" data-category="${esc(cat)}" data-sub="${esc(s)}" aria-label="${esc(`Ver las compras de ${subName(s)}`)}"><span>${esc(subName(s))}</span><span>${crc(v)} ›</span></button>`).join('')}</div>` : ''}
+      ${showSubs ? `<div class="subs">${subs.map(([s, v]) => {
+        const b = budgetFor(`${cat}/${s}`);
+        return `<button type="button" class="sub-btn sub-item" data-act="set-filter" data-category="${esc(cat)}" data-sub="${esc(s)}" aria-label="${esc(`Ver las compras de ${subName(s)}`)}"><span class="row sub-row"><span>${esc(subName(s))}</span><span>${crc(v)}${ofBudget(v, b)} ›</span></span>${b ? budgetBar(v, b) : ''}</button>`;
+      }).join('')}</div>` : ''}
     </div>`;
   }).join('');
 
