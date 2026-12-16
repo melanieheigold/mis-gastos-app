@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=28';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=29';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-16 · v28';
+const VERSION = '2026-12-16 · v29';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -1270,6 +1270,21 @@ const CASA_SEED_V3_KEY = 'mg-casa-seed-v3';
   if (plans.bills.length !== before) savePlans();
   save(CASA_SEED_V3_KEY, '1');
 })();
+// Fourth pass (Dec 16): to even out with Andres paying the rent, she takes on both phones
+// and his gasoline, and her own phone leaves her personal budgets. Two lines, each added only
+// when no house line has that name yet.
+const CASA_SEED_V4_KEY = 'mg-casa-seed-v4';
+const CASA_V4 = [['Teléfono', 'CRC', 34000], ['Gasolina', 'CRC', 50000]];
+(function seedCasaV4() {
+  if (load(CASA_SEED_V4_KEY)) return;
+  const norm = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  for (const [name, currency, amount] of CASA_V4) {
+    if (plans.casa.items.some((it) => norm(it.name) === norm(name))) continue;
+    plans.casa.items.push({ id: newId(), name, currency, match: '', amounts: { [CASA_FROM]: amount * 100 } });
+  }
+  savePlans();
+  save(CASA_SEED_V4_KEY, '1');
+})();
 const casaOpen = (cycle) => cycle >= CASA_FROM && !familyMode();
 
 /** The month (cycle) a date falls in, by the card's cut day: the same rule as purchases. */
@@ -1463,10 +1478,30 @@ function casaDefaultMatches(d) {
   savePlans();
   save(CASA_MATCH_KEY, '1');
 }
+// The lines of the fourth pass, once her categories are known: Teléfono takes her phone
+// category, Gasolina her gasoline (or fuel) category. Only those two lines, only if empty.
+const CASA_MATCH_V2_KEY = 'mg-casa-match-v2';
+function casaMatchesV2(d) {
+  const tax = d.taxonomy;
+  if (load(CASA_MATCH_V2_KEY) || !tax || !Object.keys(tax).length) return;
+  const norm = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const keys = [];
+  for (const [cat, subs] of Object.entries(tax)) { keys.push([cat, cat]); for (const sub of subs) keys.push([`${cat}/${sub}`, sub]); }
+  const want = { telefono: ['telefono', 'celular'], gasolina: ['gasolina', 'combustible'] };
+  for (const it of plans.casa.items) {
+    const names = want[norm(it.name)];
+    if (!names || it.match) continue;
+    const found = names.map((n) => keys.find(([, label]) => norm(label) === n)).find(Boolean);
+    if (found) it.match = found[0];
+  }
+  savePlans();
+  save(CASA_MATCH_V2_KEY, '1');
+}
 
 /** Each house line of the month with its amount in colones and what was spent on it. */
 function casaLines(d) {
   casaDefaultMatches(d);
+  casaMatchesV2(d);
   return plans.casa.items.map((it) => {
     const amount = casaAmount(it, d.cycle);
     const limit = amount === null ? null : convert(amount, it.currency, 'CRC', d.summary.rate);
