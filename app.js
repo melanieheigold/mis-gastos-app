@@ -699,12 +699,15 @@ function planCard(d, aside) {
         <div class="note">${esc(meaning)}</div>
         <div class="note">Los presupuestos cuentan completos desde el día 1. Los pagos fijos y cuotas cuentan solos, sin presupuesto.${s.spend.USD && rate ? ` Dólares a ₡${(rate / 100).toLocaleString('en-US')}.` : ''} No incluye SINPE ni efectivo.</div>
         ${noCat.length ? `<div class="note">${esc(listNames(noCat))} no ${noCat.length === 1 ? 'tiene' : 'tienen'} categoría. Si lo pagás con la tarjeta, ponele una en Presupuesto para que no cuente dos veces.</div>` : ''}
-        ${aside.overlaps.length ? `<div class="note">${esc(listNames(aside.overlaps))} ${aside.overlaps.length === 1 ? 'comparte' : 'comparten'} categoría con otro presupuesto: cada compra cuenta en uno solo, primero en la casa.</div>` : ''}
+        ${aside.overlaps.length ? `<div class="note">${esc(listNames(aside.overlaps))} ${aside.overlaps.length === 1 ? 'comparte' : 'comparten'} categoría con otro presupuesto: cada compra cuenta en uno solo, el que la nombra más exacto (si empatan, la casa).</div>` : ''}
         ${carriedNote(s)}
         ${editLinks(d)}
       </div>
     </section>`;
 }
+
+/** Under a budget: what of its category counted in another budget, so it never reads ₡0 with no reason. */
+const movedNote = (l) => (l.movedTo || []).map((m) => `<span class="small"><span>${crc(m.crc)} contó en ${esc(m.name)}${m.kind !== l.kind ? (m.kind === 'casa' ? ' (Casa)' : ' (tuyos)') : ''}</span></span>`).join('');
 
 /** On Inicio: every budget of the month, what went into it and whether she stayed inside. */
 function budgetsCard(aside) {
@@ -718,6 +721,7 @@ function budgetsCard(aside) {
         <span class="row"><span>${esc(l.name)}</span><span class="note ${over ? 'over-text' : 'good-text'}" style="font-weight:600">${esc(status)}</span></span>
         <span class="bar ${over ? 'over' : ''}"><i style="width:${Math.max(2, pct)}%"></i></span>
         <span class="small"><span>${crc(l.spent)} gastado</span><span>de ${crc(l.limit)}</span></span>
+        ${movedNote(l)}
       </span>`;
   };
   const group = (kind, title) => {
@@ -1401,7 +1405,10 @@ function presupuestoTripRow({ t, plan, month }, d) {
 function presupuestoPersonal(d) {
   const s = d.summary;
   const budgets = d.budgets || [];
+  const aside = setAside(d);
   const rows = budgets.map((b) => {
+    const line = aside && aside.lines.find((l) => l.kind === 'personal' && l.id === b.match);
+    if (line) b = { ...b, spent: line.spent };
     const over = b.spent > b.limit;
     const pct = b.limit > 0 ? Math.min(100, Math.round((b.spent / b.limit) * 100)) : 100;
     const note = over ? `Te pasaste ${crc(b.spent - b.limit)}` : `Quedan ${crc(b.limit - b.spent)}`;
@@ -1410,6 +1417,7 @@ function presupuestoPersonal(d) {
         <span class="row"><b style="font-weight:600">${esc(b.name)}</b><span class="note ${over ? 'over-text' : ''}" style="font-weight:600">${esc(note)}</span></span>
         <span class="bar thick ${over ? 'over' : ''}"><i style="width:${Math.max(2, pct)}%"></i></span>
         <span class="small"><span>${crc(b.spent)} gastado</span><span>de ${crc(b.limit)}</span></span>
+        ${line ? movedNote(line) : ''}
       </button>`;
   }).join('');
 
@@ -1460,8 +1468,7 @@ function casaAmount(item, cycle) {
 
 function casaSpent(item, d) {
   if (!item.match) return 0;
-  const keys = item.match.split(';').map((k) => k.trim()).filter(Boolean);
-  return d.entries.filter((e) => e.kind === 'spend' && keys.some((k) => k === e.category || k === `${e.category}/${e.sub}`)).reduce((n, e) => n + crcValue(e, d.summary.rate), 0);
+  return ownedSpent(d, 'casa', item.id);
 }
 
 // Once her categories are known: give the house lines a category so what she pays counts
@@ -1557,6 +1564,42 @@ function partnerShare(d, lines) {
 
 const matchKeys = (match) => String(match || '').split(';').map((k) => k.trim()).filter(Boolean);
 const matches = (keys, e) => keys.some((k) => k === e.category || k === `${e.category}/${e.sub}`);
+/** How exactly a budget names a purchase: 2 for its subcategory, 1 for its whole category, 0 not at all. */
+const matchRank = (keys, e) => (keys.includes(`${e.category}/${e.sub}`) ? 2 : keys.includes(e.category) ? 1 : 0);
+
+/**
+ * Which budget each purchase of the month counts in. A purchase counts in one budget only,
+ * on every screen: the one that names it most exactly (a budget for its subcategory beats
+ * one for the whole category); on a tie, the house line (from January 2027), then the order.
+ * House lines without an amount or a rate this month take nothing.
+ */
+function budgetOwners(d) {
+  const cands = [];
+  if (casaOpen(d.cycle)) {
+    for (const it of plans.casa.items) {
+      const amount = casaAmount(it, d.cycle);
+      if (amount === null || convert(amount, it.currency, 'CRC', d.summary.rate) === null) continue;
+      cands.push({ kind: 'casa', id: it.id, name: it.name, keys: matchKeys(it.match) });
+    }
+  }
+  for (const b of d.budgets || []) if (b.limit > 0) cands.push({ kind: 'personal', id: b.match, name: b.name, keys: matchKeys(b.match) });
+  const owner = new Map();
+  for (const e of d.entries) {
+    if (e.kind !== 'spend') continue;
+    let best = null, bestRank = 0;
+    for (const c of cands) {
+      const rank = matchRank(c.keys, e);
+      if (rank > bestRank) { best = c; bestRank = rank; }
+    }
+    if (best) owner.set(e, best);
+  }
+  return owner;
+}
+function ownedSpent(d, kind, id) {
+  let n = 0;
+  for (const [e, o] of budgetOwners(d)) if (o.kind === kind && o.id === id) n += crcValue(e, d.summary.rate);
+  return n;
+}
 
 /**
  * Only in the month we are in: every budget comes off what she can spend from day 1, like
@@ -1570,25 +1613,28 @@ function setAside(d) {
   if (d.cycle !== state.current || s.teSobra === null) return null;
   const groups = [];
   if (casaOpen(d.cycle)) {
-    groups.push({ kind: 'casa', lines: casaLines(d).map((x) => ({ name: x.it.name, keys: matchKeys(x.it.match), limit: x.limit })) });
+    groups.push({ kind: 'casa', lines: casaLines(d).map((x) => ({ id: x.it.id, name: x.it.name, keys: matchKeys(x.it.match), limit: x.limit })) });
   }
-  groups.push({ kind: 'personal', lines: (d.budgets || []).filter((b) => b.limit > 0).map((b) => ({ name: b.name, keys: matchKeys(b.match), limit: b.limit })) });
-  const claimed = new Set();
+  groups.push({ kind: 'personal', lines: (d.budgets || []).filter((b) => b.limit > 0).map((b) => ({ id: b.match, name: b.name, keys: matchKeys(b.match), limit: b.limit })) });
+  const owner = budgetOwners(d);
+  const claimed = new Set(owner.keys());
   const out = { total: 0, over: 0, claimed, overlaps: [], lines: [] };
   for (const g of groups) {
     const sum = { budget: 0, spent: 0, total: 0, lines: g.lines.length, noCategory: [], missingRate: false };
     for (const l of g.lines) {
       if (l.limit === null) { sum.missingRate = true; continue; }
-      let spent = 0, shared = false;
+      let spent = 0;
+      const elsewhere = new Map(); // purchases of this line that count in another budget
       for (const e of d.entries) {
         if (e.kind !== 'spend' || !matches(l.keys, e)) continue;
-        if (claimed.has(e)) { shared = true; continue; }
-        claimed.add(e);
-        spent += crcValue(e, s.rate);
+        const o = owner.get(e);
+        if (o && o.kind === g.kind && o.id === l.id) { spent += crcValue(e, s.rate); continue; }
+        if (o) elsewhere.set(o, (elsewhere.get(o) || 0) + crcValue(e, s.rate));
       }
-      if (shared) out.overlaps.push(l.name);
+      if (elsewhere.size) out.overlaps.push(l.name);
       if (!l.keys.length) sum.noCategory.push(l.name);
-      out.lines.push({ kind: g.kind, name: l.name, spent, limit: l.limit });
+      const movedTo = [...elsewhere.entries()].map(([o, v]) => ({ name: o.name, kind: o.kind, crc: v }));
+      out.lines.push({ kind: g.kind, id: l.id, name: l.name, spent, limit: l.limit, movedTo });
       sum.budget += l.limit;
       sum.spent += Math.min(spent, l.limit);
       sum.total += Math.max(0, l.limit - spent);
