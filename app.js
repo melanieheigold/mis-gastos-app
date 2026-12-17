@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=32';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=33';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-17 · v32';
+const VERSION = '2026-12-17 · v33';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -930,7 +930,8 @@ function movList(d) {
         : '';
       const name = prettyName(e.description);
       const trip = e.trip && tripsOf(d).find((t) => t.id === e.trip);
-      const meta = [trip ? `✈ ${trip.name}` : '', subLabel(e), cardName(e.card)].filter(Boolean).join(' · ');
+      const toCasa = e.id && (plans.casa.assign || {})[e.id] && plans.casa.items.find((x) => x.id === plans.casa.assign[e.id]);
+      const meta = [trip ? `✈ ${trip.name}` : '', toCasa ? `Casa · ${toCasa.name}` : subLabel(e), cardName(e.card)].filter(Boolean).join(' · ');
       const inner = `
           <div class="avatar" aria-hidden="true">${esc(name.charAt(0) || '·')}</div>
           <div class="mov-text"><span class="mov-name">${esc(name)}</span><span class="mov-meta ${e.kind === 'spend' && !e.category ? 'over-text' : ''}">${tag ? `${tag.replace('class="tag"', 'class="tag first"')} ` : ''}${esc(meta)}</span></div>
@@ -1144,6 +1145,42 @@ function tripBox(ed) {
         </div>`;
 }
 
+/** In a purchase's sheet: send this one purchase to a house line (or back), without touching the shop's category. */
+function casaBox(ed) {
+  const d = state.data;
+  if (!ed.id || ed.income || !d || !casaOpen(d.cycle)) return '';
+  const e = d.entries.find((x) => x.id === ed.id);
+  if (!e || e.kind !== 'spend') return '';
+  const lines = casaLines(d).map((x) => x.it);
+  if (!lines.length) return '';
+  const pinned = (plans.casa.assign || {})[ed.id];
+  const inLine = pinned && lines.find((it) => it.id === pinned);
+  if (inLine) {
+    return `
+        <div class="trip-box">
+          <p class="note">Esta compra cuenta en la casa: <b>${esc(inLine.name)}</b>.</p>
+          <button type="button" class="link-btn" data-act="casa-out">Que vuelva a contar por su categoría</button>
+        </div>`;
+  }
+  return `
+        <div class="trip-box">
+          <div class="pick-label">Mandar a la casa (solo esta compra)</div>
+          <div class="pick-row">${lines.map((it) => `<button type="button" class="pick" data-act="casa-in" data-line="${esc(it.id)}">${esc(it.name)}</button>`).join('')}</div>
+          <p class="note">Las demás compras en este comercio siguen con su categoría.</p>
+        </div>`;
+}
+
+/** Sends one purchase to a house line (lineId) or back to its category (''). Kept on this phone, like the rest of Casa. */
+function saveCasaChoice(id, name, lineId) {
+  plans.casa.assign = plans.casa.assign || {};
+  if (lineId) plans.casa.assign[id] = lineId; else delete plans.casa.assign[id];
+  savePlans();
+  const it = lineId && plans.casa.items.find((x) => x.id === lineId);
+  state.edit = null;
+  showToast(it ? `${name}: cuenta en ${it.name} (Casa)` : `${name}: vuelve a contar por su categoría`);
+  render();
+}
+
 /** Moves a purchase in or out of a trip on the phone's own copy (the engine's answer replaces it a moment later). */
 function applyTripChoice(d, id, tripId, part) {
   const e = d.entries.find((x) => x.id === id);
@@ -1201,9 +1238,9 @@ const PLANS_KEY = 'mg-plans-v1';
 function loadPlans() {
   try {
     const p = JSON.parse(load(PLANS_KEY) || 'null');
-    if (p && p.v === 1) return { v: 1, bills: p.bills || [], reserves: p.reserves || [], casa: { items: (p.casa && p.casa.items) || [], ...(p.casa && p.casa.split ? { split: p.casa.split } : {}) } };
+    if (p && p.v === 1) return { v: 1, bills: p.bills || [], reserves: p.reserves || [], casa: { items: (p.casa && p.casa.items) || [], ...(p.casa && p.casa.split ? { split: p.casa.split } : {}), assign: (p.casa && p.casa.assign) || {} } };
   } catch { /* a damaged copy starts empty rather than breaking the app */ }
-  return { v: 1, bills: [], reserves: [], casa: { items: [] } };
+  return { v: 1, bills: [], reserves: [], casa: { items: [], assign: {} } };
 }
 const plans = loadPlans();
 const savePlans = () => save(PLANS_KEY, JSON.stringify(plans));
@@ -1476,7 +1513,6 @@ function casaAmount(item, cycle) {
 }
 
 function casaSpent(item, d) {
-  if (!item.match) return 0;
   return ownedSpent(d, 'casa', item.id);
 }
 
@@ -1593,8 +1629,12 @@ function budgetOwners(d) {
   }
   for (const b of d.budgets || []) if (b.limit > 0) cands.push({ kind: 'personal', id: b.match, name: b.name, keys: matchKeys(b.match) });
   const owner = new Map();
+  const assign = plans.casa.assign || {};
   for (const e of d.entries) {
     if (e.kind !== 'spend') continue;
+    // one purchase she sent to a house line by hand counts there, whatever its category
+    const pinned = e.id && assign[e.id] && cands.find((c) => c.kind === 'casa' && c.id === assign[e.id]);
+    if (pinned) { owner.set(e, pinned); continue; }
     let best = null, bestRank = 0;
     for (const c of cands) {
       const rank = matchRank(c.keys, e);
@@ -1635,9 +1675,10 @@ function setAside(d) {
       let spent = 0;
       const elsewhere = new Map(); // purchases of this line that count in another budget
       for (const e of d.entries) {
-        if (e.kind !== 'spend' || !matches(l.keys, e)) continue;
+        if (e.kind !== 'spend') continue;
         const o = owner.get(e);
         if (o && o.kind === g.kind && o.id === l.id) { spent += crcValue(e, s.rate); continue; }
+        if (!matches(l.keys, e)) continue;
         if (o) elsewhere.set(o, (elsewhere.get(o) || 0) + crcValue(e, s.rate));
       }
       if (elsewhere.size) out.overlaps.push(l.name);
@@ -2513,6 +2554,7 @@ function pickScreen(ed, taxonomy) {
       ${ed.error ? `<p class="pill warn">${esc(ed.error)}</p>` : ''}
       <div class="sheet-body">
         ${tripBox(ed)}
+        ${casaBox(ed)}
         ${ed.shop ? `<button type="button" class="add-row" data-act="add-cat">+ Nueva categoría</button>${groups}` : ''}
         ${remove}
       </div>`;
@@ -3182,6 +3224,8 @@ document.addEventListener('click', (ev) => {
     saveTripChoice(te.id, te.name, state.trip, act.dataset.part);
     return;
   }
+  if (a === 'casa-in') { saveCasaChoice(state.edit.id, state.edit.name, act.dataset.line); return; }
+  if (a === 'casa-out') { saveCasaChoice(state.edit.id, state.edit.name, ''); return; }
   if (a === 'trip-in') { saveTripChoice(state.edit.id, state.edit.name, act.dataset.trip, ''); return; }
   if (a === 'trip-out') { const x = state.tripEdit || state.edit; saveTripChoice(x.id, x.name, '', ''); return; }
   if (a === 'add-manual') { openForm('manual'); return; }
