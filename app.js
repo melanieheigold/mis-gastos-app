@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=30';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=31';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-16 · v30';
+const VERSION = '2026-12-17 · v31';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -1290,6 +1290,37 @@ const CASA_V4 = [['Teléfono', 'CRC', 34000], ['Gasolina', 'CRC', 50000]];
   }
   savePlans();
   save(CASA_SEED_V4_KEY, '1');
+})();
+// Fifth pass (Dec 17): her table of monthly costs replaces the guesses she had typed. Teléfono
+// is both phones (his ₡48,700 + hers ₡17,000), Gasolina ₡35,000, and the pet is one line,
+// "Chester", at the table's subtotal (BESAME counted every month, as in the table). A line
+// that already names the pet is updated in place, so there is one line for each thing.
+const CASA_SEED_V5_KEY = 'mg-casa-seed-v5';
+(function seedCasaV5() {
+  if (load(CASA_SEED_V5_KEY)) return;
+  if (!plans.casa.items.length) { save(CASA_SEED_V5_KEY, '1'); return; }
+  const norm = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const setFrom = (it, minor) => {
+    // from the first house month on: later months she typed follow the table too
+    for (const k of Object.keys(it.amounts || {})) if (k > CASA_FROM) delete it.amounts[k];
+    it.amounts = { ...(it.amounts || {}), [CASA_FROM]: minor };
+    it.currency = 'CRC';
+  };
+  const put = (test, name, minor, match) => {
+    const found = plans.casa.items.filter((it) => test(norm(it.name)));
+    if (!found.length) { plans.casa.items.push({ id: newId(), name, currency: 'CRC', match, amounts: { [CASA_FROM]: minor } }); return; }
+    // one line for each thing: the first keeps it, any other is taken out
+    const [keep, ...extra] = found;
+    keep.name = name;
+    if (!keep.match) keep.match = match;
+    setFrom(keep, minor);
+    plans.casa.items = plans.casa.items.filter((it) => !extra.includes(it));
+  };
+  put((n) => n === 'telefono' || n === 'telefonos', 'Teléfono', 6570000, '');
+  put((n) => n === 'gasolina', 'Gasolina', 3500000, '');
+  put((n) => /chester|mascota|perr/.test(n), 'Chester', 10064200, 'MASCOTA');
+  savePlans();
+  save(CASA_SEED_V5_KEY, '1');
 })();
 const casaOpen = (cycle) => cycle >= CASA_FROM && !familyMode();
 
