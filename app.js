@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=33';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=34';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-17 · v33';
+const VERSION = '2026-12-17 · v34';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -2444,6 +2444,34 @@ function restockClick(a, act) {
   return false;
 }
 
+/**
+ * Tasa 0 plans from last month that have no cuota in this month yet. A new month starts on
+ * the cut day, before the plan's next cuota is charged, so without this the plans would
+ * vanish for weeks. Plans still running show what is paid so far; a plan whose last cuota
+ * was last month shows once more as finished.
+ */
+function carriedCuotas(d, shown) {
+  const p = state.prev;
+  if (!p || p.cycle !== addMonths(d.cycle, -1) || !p.entries) return [];
+  const here = new Set(shown.map((r) => r.name));
+  const seen = new Set();
+  const out = [];
+  for (const e of p.entries) {
+    if (e.category !== 'Tasa 0') continue;
+    const c = cuota(e.description);
+    const name = prettyName(e.description);
+    if (!c || here.has(name) || seen.has(name)) continue;
+    seen.add(name);
+    const done = c[0] >= c[1];
+    const end = addMonths(p.cycle, c[1] - c[0]);
+    const meta = done
+      ? `Ya se cobraron las ${c[1]} · la última fue en ${monthName(p.cycle)}`
+      : `Van ${c[0]} de ${c[1]} · ${c[0] + 1 === c[1] ? 'la última' : `la ${c[0] + 1}`} todavía no llega${c[0] + 1 === c[1] ? '' : ` · termina en ${monthName(end)}`}`;
+    out.push({ name, meta, amount: money(e), pct: Math.round((c[0] / c[1]) * 100), done });
+  }
+  return out.sort((a, b) => a.done - b.done);
+}
+
 function recurrentes(d) {
   const cycle = d.cycle;
   const cuotas = d.entries.filter((e) => e.category === 'Tasa 0').map((e) => {
@@ -2452,6 +2480,7 @@ function recurrentes(d) {
     const meta = c ? `Cuota ${c[0]} de ${c[1]} · ${c[0] === c[1] ? 'es la última' : `termina en ${monthName(end)}`}` : 'Cuota';
     return { name: prettyName(e.description), meta, amount: money(e), pct: c ? Math.round((c[0] / c[1]) * 100) : null };
   });
+  cuotas.push(...carriedCuotas(d, cuotas));
   const fixedRows = d.entries.filter((e) => e.source === 'fixed').map((e) => `
         <button type="button" class="item tappable" style="gap:6px" data-act="edit-fixed" data-desc="${esc(e.description)}" aria-label="${esc(`${e.description}, ${money(e)}. Cambiar`)}">
           <span class="row"><span style="font-weight:500">${esc(e.description)}</span><b>${esc(money(e))}</b></span>
