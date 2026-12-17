@@ -2,10 +2,10 @@
 // (Inicio, Movimientos, Presupuesto, Recurrentes) like design/mockup/Main.dc.html.
 // No framework, no build step: this file is what the phone runs.
 
-import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=31';
+import { API_URL, FIREBASE, FIRESTORE_BASE } from './config.js?v=32';
 
 // Shown at the bottom of Inicio so we can tell which version a phone is running.
-const VERSION = '2026-12-17 · v31';
+const VERSION = '2026-12-17 · v32';
 
 const TOKEN_KEY = 'mg-token';
 const SPACE_KEY = 'mg-space'; // where this person's fast copy lives in Firebase; learned from the engine, or their whole access code (family)
@@ -14,7 +14,7 @@ const TABS = ['inicio', 'movimientos', 'presupuesto', 'viajes', 'recurrentes'];
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const DIAS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
-const state = { open: new Set(), tab: 'inicio', cycle: null, current: null, data: null, error: null, loading: false, offline: false, edit: null, saving: false, toast: '', pending: 0, filter: '', catFilter: null, picking: false, form: null, query: '', prev: null, syncing: false, trip: null, tripEdit: null, billEdit: null, scope: 'personal' };
+const state = { open: new Set(), tab: 'inicio', cycle: null, current: null, data: null, error: null, loading: false, offline: false, edit: null, saving: false, toast: '', pending: 0, filter: '', catFilter: null, picking: false, form: null, query: '', prev: null, syncing: false, trip: null, tripEdit: null, billEdit: null, restockEdit: null, scope: 'personal' };
 const $screen = document.getElementById('screen');
 
 // ---------- storage (Safari private mode can throw) ----------
@@ -577,6 +577,7 @@ function inicio(d) {
     ${cutCard(d)}
     ${reviewCard(d)}
     ${tripCard(d)}
+    ${restockCard()}
     ${whereItWent(d)}
     ${homeScreenHelp()}
     ${syncLine(d)}`;
@@ -627,6 +628,7 @@ function planInicio(d, aside) {
     ${cutCard(d)}
     ${reviewCard(d)}
     ${tripCard(d)}
+    ${restockCard()}
     ${whereItWent(d)}
     ${homeScreenHelp()}
     ${syncLine(d)}`;
@@ -2115,6 +2117,292 @@ function removePlan(f) {
   render();
 }
 
+// ---------- por reponer: lo que comprás seguido (jabón, papel higiénico...) ----------
+// A purchase alone does not say what was in it (one PriceSmart trip can be soap and a pot),
+// so she marks it herself: "Lo compré" and, when she notices, "Se acabó". From those dates
+// the app learns how long each thing lasts and warns a few days before it runs out. Lives on
+// this phone only, apart from the plans, and never changes a purchase or a budget.
+
+const RESTOCK_KEY = 'mg-restock-v1';
+const RESTOCK_KINDS = ['restock', 'restockLead'];
+const RESTOCK_IDEAS = ['Papel higiénico', 'Jabón de platos', 'Detergente', 'Jabón de baño', 'Pasta de dientes', 'Shampoo', 'Bolsas de basura', 'Desodorante'];
+const RESTOCK_UNITS = [['dias', 'días', 1], ['semanas', 'semanas', 7], ['meses', 'meses', 30]];
+
+function loadRestock() {
+  try {
+    const r = JSON.parse(load(RESTOCK_KEY) || 'null');
+    if (r && r.v === 1 && Array.isArray(r.items)) {
+      return { v: 1, lead: Number.isInteger(r.lead) ? r.lead : 5, items: r.items.filter((x) => x && x.id && x.name).map((x) => ({ id: x.id, name: String(x.name), guess: Number(x.guess) > 0 ? Number(x.guess) : null, buys: (x.buys || []).filter(isIso).sort(), outs: (x.outs || []).filter(isIso).sort() })) };
+    }
+  } catch { /* a damaged copy starts empty rather than breaking the app */ }
+  return { v: 1, lead: 5, items: [] };
+}
+function isIso(s) { return typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s); }
+const restock = loadRestock();
+const saveRestock = () => save(RESTOCK_KEY, JSON.stringify(restock));
+
+const isoPlus = (iso, days) => new Date((dayNumber(iso) + days) * 86400000).toISOString().slice(0, 10);
+
+/**
+ * How long one thing lasts, from her own marks. Each purchase lasts until the "se acabó"
+ * that follows it, or else until the next purchase (she buys when it runs out). The last
+ * three are averaged, so one odd month does not throw it off. No marks yet: her guess.
+ */
+function restockDuration(it) {
+  const spans = [];
+  for (let i = 0; i < it.buys.length; i += 1) {
+    const from = it.buys[i];
+    const next = it.buys[i + 1] || null;
+    const out = it.outs.find((o) => o >= from && (!next || o <= next));
+    const to = out || next;
+    if (to && dayNumber(to) > dayNumber(from)) spans.push(dayNumber(to) - dayNumber(from));
+  }
+  const last = spans.slice(-3);
+  if (last.length) return { days: Math.round(last.reduce((n, x) => n + x, 0) / last.length), times: spans.length, learned: true };
+  return it.guess ? { days: it.guess, times: 0, learned: false } : null;
+}
+
+/** Where one thing stands today: run out, should be running out, soon, fine, or not known yet. */
+function restockStatus(it, today = todayIso()) {
+  const lastBuy = it.buys[it.buys.length - 1] || null;
+  const lastOut = it.outs[it.outs.length - 1] || null;
+  const dur = restockDuration(it);
+  if (lastOut && (!lastBuy || lastOut >= lastBuy)) return { key: 'out', rank: 0, dur, lastBuy, text: `Se acabó el ${shortDate(lastOut)}`, short: 'Se acabó' };
+  if (!lastBuy) return { key: 'new', rank: 4, dur, lastBuy, text: 'Marcá "Lo compré" la próxima vez que lo comprés', short: '' };
+  if (!dur) return { key: 'learning', rank: 3, dur, lastBuy, text: `Comprado el ${shortDate(lastBuy)} · aprendiendo cuánto dura`, short: '' };
+  const end = isoPlus(lastBuy, dur.days);
+  const left = dayNumber(end) - dayNumber(today);
+  if (left <= 0) return { key: 'due', rank: 1, dur, lastBuy, end, left, text: `Ya se debería estar acabando (más o menos el ${shortDate(end)})`, short: 'Ya casi' };
+  if (left <= restock.lead) return { key: 'soon', rank: 2, dur, lastBuy, end, left, text: `Se acaba en ${left === 1 ? '1 día' : `${left} días`} (el ${shortDate(end)})`, short: left === 1 ? 'En 1 día' : `En ${left} días` };
+  return { key: 'ok', rank: 3, dur, lastBuy, end, left, text: `Te alcanza hasta el ${shortDate(end)}`, short: '' };
+}
+
+function durationText(dur) {
+  if (!dur) return '';
+  const d = dur.days;
+  const words = d >= 60 && d % 30 < 4 ? `${Math.round(d / 30)} meses` : d >= 14 && d % 7 === 0 ? `${d / 7} semanas` : `${d} días`;
+  return dur.learned ? `Dura ${words} en promedio (${dur.times === 1 ? '1 vez' : `${dur.times} veces`})` : `Dura más o menos ${words} (lo que pusiste)`;
+}
+
+function restockRow(it, st) {
+  const tone = st.key === 'out' || st.key === 'due' ? 'warn' : st.key === 'soon' ? 'info' : '';
+  return `<button type="button" class="item tappable" style="gap:4px" data-act="open-restock" data-id="${esc(it.id)}" aria-label="${esc(`${it.name}. ${st.text}. Abrir`)}">
+          <span class="row"><span style="font-weight:500">${esc(it.name)}</span>${st.short ? `<span class="pill ${tone}" style="padding:3px 9px">${esc(st.short)}</span>` : ''}</span>
+          <span class="note">${esc(st.text)}</span>
+        </button>`;
+}
+
+/** On Inicio, only when something has run out or is about to. */
+function restockCard() {
+  const due = restock.items.map((it) => ({ it, st: restockStatus(it) })).filter((x) => x.st.rank <= 2).sort((a, b) => a.st.rank - b.st.rank || (a.st.left || 0) - (b.st.left || 0));
+  if (!due.length) return '';
+  return `<section class="section"><div class="section-head"><h2>Por reponer pronto</h2></div><div class="card">${due.map((x) => restockRow(x.it, x.st)).join('')}</div></section>`;
+}
+
+/** In Recurrentes: the whole list, soonest first, and a quick way to start it. */
+function restockSection() {
+  const rows = restock.items.map((it) => ({ it, st: restockStatus(it) }))
+    .sort((a, b) => a.st.rank - b.st.rank || (a.st.end || '9').localeCompare(b.st.end || '9') || a.it.name.localeCompare(b.it.name));
+  const have = new Set(restock.items.map((x) => x.name.toLowerCase()));
+  const ideas = RESTOCK_IDEAS.filter((n) => !have.has(n.toLowerCase()));
+  return `
+    <div class="section">
+      <div class="group-label"><span>Por reponer</span></div>
+      ${rows.length ? `<div class="card">${rows.map((x) => restockRow(x.it, x.st)).join('')}</div>` : '<div class="card pad"><p class="note" style="margin:0;font-size:15px;line-height:21px">Lo que comprás seguido para la casa. Marcás cuándo lo comprás y cuándo se acaba, la app aprende cuánto dura y te avisa unos días antes.</p></div>'}
+      ${ideas.length && restock.items.length < 6 ? `<div class="pick-row" role="group" aria-label="Agregar rápido">${ideas.slice(0, 6).map((n) => `<button type="button" class="pick add" data-act="restock-quick" data-name="${esc(n)}">+ ${esc(n)}</button>`).join('')}</div>` : ''}
+      <button type="button" class="add-row" data-act="new-restock">+ Algo que comprás seguido</button>
+      ${restock.items.length ? `<button type="button" class="link-btn" data-act="edit-restock-lead" style="align-self:center">Te aviso ${restock.lead === 1 ? '1 día' : `${restock.lead} días`} antes · Cambiar</button>` : ''}
+    </div>`;
+}
+
+function restockSheetHtml() {
+  const it = restock.items.find((x) => x.id === state.restockEdit.id);
+  if (!it) return '';
+  const st = restockStatus(it);
+  const today = todayIso();
+  const events = [...it.buys.map((d) => ({ d, k: 'buy' })), ...it.outs.map((d) => ({ d, k: 'out' }))].sort((a, b) => (a.d < b.d ? 1 : a.d > b.d ? -1 : a.k === 'out' ? -1 : 1));
+  const remind = st.end ? isoPlus(st.end, -restock.lead) : null;
+  return `
+    <div class="backdrop" data-act="close-restock"></div>
+    <section class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+      <div class="sheet-head">
+        <div class="sheet-title"><h2 id="sheet-title">${esc(it.name)}</h2><p class="note">${esc(st.text)}</p></div>
+        <button type="button" class="icon-btn" data-act="close-restock" aria-label="Cerrar">${ICON_CLOSE}</button>
+      </div>
+      <div class="sheet-body">
+        ${st.dur ? `<p class="note" style="margin:0">${esc(durationText(st.dur))}.</p>` : '<p class="note" style="margin:0">Todavía no sé cuánto dura. Con una compra y su "se acabó" (o la compra siguiente) ya lo calculo. Si querés, poné cuánto creés que dura en "Cambiar".</p>'}
+        <label class="lbl" for="rs-date">Fecha</label>
+        <input id="rs-date" class="field" type="date" value="${today}" max="${today}">
+        <button type="button" class="btn" data-act="restock-buy" style="width:100%">Lo compré</button>
+        <button type="button" class="btn quiet" data-act="restock-out" style="width:100%">Se acabó</button>
+        ${remind && remind > today ? `<button type="button" class="btn quiet" data-act="restock-ics" style="width:100%">Agregar recordatorio al calendario</button>
+        <p class="note" style="margin:0">Crea un evento el ${esc(shortDate(remind))} a las 9 a.m. con alerta, para que el iPhone te avise aunque la app esté cerrada. Si después lo comprás antes o después, agregá el nuevo y borrá el viejo del calendario.</p>` : ''}
+        ${events.length ? `<div class="group-label" style="margin-top:8px"><span>Historial</span></div>
+        <div class="card">${events.slice(0, 6).map((e) => `<div class="item" style="flex-direction:row;justify-content:space-between;align-items:center;padding:10px 0"><span>${e.k === 'buy' ? 'Lo compraste' : 'Se acabó'} · ${esc(dayLabel(e.d))}</span><button type="button" class="link-btn danger" style="min-height:32px" data-act="restock-undo" data-kind="${e.k}" data-date="${e.d}" aria-label="${esc(`Quitar: ${e.k === 'buy' ? 'compra' : 'se acabó'} del ${shortDate(e.d)}`)}">Quitar</button></div>`).join('')}</div>` : ''}
+        <div class="remove-box">
+          <button type="button" class="link-btn" data-act="edit-restock" data-id="${esc(it.id)}">Cambiar nombre o cuánto dura</button>
+          <button type="button" class="link-btn danger" data-act="restock-delete">Borrar de la lista</button>
+          <p class="note">Esta lista vive solo en este iPhone. No toca ninguna compra ni presupuesto.</p>
+        </div>
+      </div>
+    </section>`;
+}
+
+/** Marks a purchase or "se acabó" on the date in the sheet (today unless she changed it). */
+function restockMark(kind) {
+  const it = restock.items.find((x) => x.id === state.restockEdit.id);
+  if (!it) return;
+  const typed = document.getElementById('rs-date')?.value;
+  const date = isIso(typed) && typed <= todayIso() ? typed : todayIso();
+  const list = kind === 'buy' ? it.buys : it.outs;
+  if (!list.includes(date)) { list.push(date); list.sort(); }
+  saveRestock();
+  state.restockEdit = null;
+  const st = restockStatus(it);
+  showToast(kind === 'buy' ? (st.end ? `${it.name}: te aviso antes del ${shortDate(st.end)}` : `${it.name}: anotado`) : `${it.name}: se acabó`);
+  render();
+}
+
+/** A calendar file with one all-day event and a 9 a.m. alert; iOS offers to add it to Calendar. */
+function restockIcs(it, remind, end) {
+  const d = remind.replace(/-/g, '');
+  const next = isoPlus(remind, 1).replace(/-/g, '');
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const clean = (s) => String(s).replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\n/g, ' ');
+  return [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//mis-gastos//por reponer//ES', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    'BEGIN:VEVENT', `UID:${it.id}-${d}@mis-gastos`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${next}`,
+    `SUMMARY:${clean(`Comprar ${it.name.toLowerCase()}`)}`, `DESCRIPTION:${clean(`Se te acaba más o menos el ${shortDate(end)}. Desde mis-gastos.`)}`, 'TRANSP:TRANSPARENT',
+    'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${clean(`Comprar ${it.name.toLowerCase()}`)}`, 'TRIGGER:PT9H', 'END:VALARM',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n');
+}
+
+function restockCalendar() {
+  const it = restock.items.find((x) => x.id === state.restockEdit.id);
+  const st = it && restockStatus(it);
+  if (!st || !st.end) return;
+  const remind = isoPlus(st.end, -restock.lead);
+  const file = restockIcs(it, remind, st.end);
+  const name = `reponer-${it.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.ics`;
+  const blob = new Blob([file], { type: 'text/calendar;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+function restockFormParts(f) {
+  if (f.kind === 'restockLead') {
+    return {
+      title: 'Cuándo te aviso',
+      sub: 'Para todo lo de la lista',
+      fields: `
+        <label class="lbl" for="f-lead">Días antes de que se acabe</label>
+        <input id="f-lead" class="field" name="lead" inputmode="numeric" autocomplete="off" value="${esc(f.lead)}">
+        <p class="note">Desde ese día sale en Inicio como "Por reponer pronto".</p>`,
+      extra: '',
+    };
+  }
+  return {
+    title: f.id ? 'Cambiar' : 'Algo que comprás seguido',
+    sub: 'Para la lista de por reponer',
+    fields: `
+        <label class="lbl" for="f-name">Qué es</label>
+        <input id="f-name" class="field" name="name" maxlength="40" autocomplete="off" placeholder="Por ejemplo: Papel higiénico" value="${esc(f.name)}">
+        <label class="lbl" for="f-guess">Cuánto creés que dura (opcional)</label>
+        <div class="amount-row">
+          <input id="f-guess" class="field" name="guess" inputmode="numeric" autocomplete="off" placeholder="Por ejemplo: 3" value="${esc(f.guess)}">
+          <select class="field" name="unit" style="flex:0 0 auto;width:auto" aria-label="Unidad">${RESTOCK_UNITS.map(([v, l]) => `<option value="${v}" ${v === f.unit ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        </div>
+        <p class="note">Se usa hasta que la app aprenda de tus compras. Después manda lo que de verdad te dura.</p>`,
+    extra: '',
+  };
+}
+
+function openRestockForm(kind, key) {
+  if (kind === 'restockLead') state.form = { kind, lead: String(restock.lead), error: '' };
+  else {
+    const it = restock.items.find((x) => x.id === key);
+    const g = it && it.guess;
+    const unit = !g ? 'semanas' : g % 30 === 0 ? 'meses' : g % 7 === 0 ? 'semanas' : 'dias';
+    const per = RESTOCK_UNITS.find((u) => u[0] === unit)[2];
+    state.form = it ? { kind, id: it.id, name: it.name, guess: g ? String(g / per) : '', unit, error: '' } : { kind, id: '', name: '', guess: '', unit: 'semanas', error: '' };
+  }
+  renderOverlay();
+  if (!key) document.querySelector('#setting-form .field:not([type=hidden])')?.focus();
+}
+
+function readRestockForm(form, f) {
+  const v = (k) => String(form.get(k) || '').trim();
+  if (f.kind === 'restockLead') {
+    f.lead = v('lead');
+    const n = Number(f.lead);
+    if (!(Number.isInteger(n) && n >= 0 && n <= 30)) return { error: 'Escribí un número de días entre 0 y 30.' };
+    return { done: 'Guardado', local: () => { restock.lead = n; saveRestock(); } };
+  }
+  Object.assign(f, { name: v('name'), guess: v('guess'), unit: v('unit') || 'semanas' });
+  if (!f.name) return { error: 'Escribí qué es.' };
+  const taken = restock.items.some((x) => x.id !== f.id && x.name.toLowerCase() === f.name.toLowerCase());
+  if (taken) return { error: 'Eso ya está en la lista.' };
+  let guess = null;
+  if (f.guess) {
+    const n = Number(f.guess.replace(',', '.'));
+    if (!(n > 0 && n <= 365)) return { error: 'Escribí cuánto dura solo con números, por ejemplo 3. O dejalo vacío.' };
+    guess = Math.max(1, Math.round(n * RESTOCK_UNITS.find((u) => u[0] === f.unit)[2]));
+  }
+  return {
+    done: f.id ? 'Guardado' : `${f.name}: en la lista`,
+    local: () => {
+      const old = restock.items.find((x) => x.id === f.id);
+      const it = old || { id: newId(), buys: [], outs: [] };
+      Object.assign(it, { name: f.name, guess });
+      if (!old) restock.items.push(it);
+      saveRestock();
+    },
+  };
+}
+
+/** Taps on the restock list and its sheet. Returns true when the tap was one of them. */
+function restockClick(a, act) {
+  if (a === 'open-restock') { state.restockEdit = { id: act.dataset.id }; renderOverlay(); return true; }
+  if (a === 'close-restock') { state.restockEdit = null; renderOverlay(); return true; }
+  if (a === 'new-restock') { openForm('restock'); return true; }
+  if (a === 'edit-restock') { const id = act.dataset.id; state.restockEdit = null; openForm('restock', id); return true; }
+  if (a === 'edit-restock-lead') { openForm('restockLead'); return true; }
+  if (a === 'restock-quick') {
+    const name = act.dataset.name;
+    if (!restock.items.some((x) => x.name.toLowerCase() === name.toLowerCase())) { restock.items.push({ id: newId(), name, guess: null, buys: [], outs: [] }); saveRestock(); }
+    showToast(`${name}: en la lista`);
+    render();
+    return true;
+  }
+  if (a === 'restock-buy' || a === 'restock-out') { restockMark(a === 'restock-buy' ? 'buy' : 'out'); return true; }
+  if (a === 'restock-ics') { restockCalendar(); return true; }
+  if (a === 'restock-undo') {
+    const it = restock.items.find((x) => x.id === state.restockEdit.id);
+    if (it) {
+      const key = act.dataset.kind === 'buy' ? 'buys' : 'outs';
+      it[key] = it[key].filter((d) => d !== act.dataset.date);
+      saveRestock();
+    }
+    render();
+    renderOverlay();
+    return true;
+  }
+  if (a === 'restock-delete') {
+    const it = restock.items.find((x) => x.id === state.restockEdit.id);
+    restock.items = restock.items.filter((x) => x !== it);
+    saveRestock();
+    state.restockEdit = null;
+    if (it) showToast(`${it.name}: borrado de la lista`);
+    render();
+    return true;
+  }
+  return false;
+}
+
 function recurrentes(d) {
   const cycle = d.cycle;
   const cuotas = d.entries.filter((e) => e.category === 'Tasa 0').map((e) => {
@@ -2164,6 +2452,7 @@ function recurrentes(d) {
     </div>`;
   return `
     ${header('Recurrentes', `${cap(monthName(cycle))} · cada mes`)}
+    ${restockSection()}
     ${group('Tasa 0', cuotas)}${fixedSection}${group('Suscripciones y servicios', subRows)}
     ${syncLine(d)}`;
 }
@@ -2372,7 +2661,9 @@ function formSheetHtml() {
   const d = state.data;
   const month = cap(monthName(state.cycle));
   let title = '', sub = '', fields = '', extra = '';
-  if (PLAN_KINDS.includes(f.kind)) {
+  if (RESTOCK_KINDS.includes(f.kind)) {
+    ({ title, sub, fields, extra } = restockFormParts(f));
+  } else if (PLAN_KINDS.includes(f.kind)) {
     ({ title, sub, fields, extra } = planFormParts(f));
   } else if (f.kind === 'manual') {
     title = 'Agregar';
@@ -2509,6 +2800,7 @@ function formSheetHtml() {
 
 function openForm(kind, key, owner) {
   const d = state.data;
+  if (RESTOCK_KINDS.includes(kind)) { openRestockForm(kind, key); return; }
   if (PLAN_KINDS.includes(kind)) { openPlanForm(kind, key, owner); return; }
   if (kind === 'manual') {
     // today when the month on screen is the running one; otherwise that month's last day
@@ -2553,6 +2845,7 @@ function readForm(form) {
   const f = state.form;
   const v = (k) => String(form.get(k) || '').trim();
   const amountOk = (s) => s !== '' && parseTyped(s) !== null && parseTyped(s) > 0;
+  if (RESTOCK_KINDS.includes(f.kind)) return readRestockForm(form, f);
   if (PLAN_KINDS.includes(f.kind)) return readPlanForm(form, f);
   if (f.kind === 'manual') {
     Object.assign(f, { type: v('type'), description: v('description'), amount: v('amount'), currency: v('currency'), date: v('date'), category: v('category') });
@@ -2708,8 +3001,8 @@ async function saveSetting({ payload, done }) {
 function renderOverlay() {
   let $o = document.getElementById('overlay');
   if (!$o) { $o = document.createElement('div'); $o.id = 'overlay'; document.body.appendChild($o); }
-  $o.innerHTML = (state.edit ? sheetHtml() : state.tripEdit ? tripEntrySheetHtml() : state.billEdit ? billSheetHtml() : state.form ? formSheetHtml() : state.picking ? filterSheetHtml() : '') + (state.toast ? `<div class="toast" role="status">${esc(state.toast)}</div>` : '');
-  document.body.classList.toggle('locked', !!(state.edit || state.tripEdit || state.billEdit || state.form || state.picking));
+  $o.innerHTML = (state.edit ? sheetHtml() : state.tripEdit ? tripEntrySheetHtml() : state.billEdit ? billSheetHtml() : state.restockEdit ? restockSheetHtml() : state.form ? formSheetHtml() : state.picking ? filterSheetHtml() : '') + (state.toast ? `<div class="toast" role="status">${esc(state.toast)}</div>` : '');
+  document.body.classList.toggle('locked', !!(state.edit || state.tripEdit || state.billEdit || state.restockEdit || state.form || state.picking));
 }
 
 /**
@@ -2822,7 +3115,8 @@ function render() {
   }
   $screen.innerHTML = view(d);
   // a background refresh must not rebuild the form she is typing in (it would drop her text and the keyboard)
-  if (!(state.edit && (state.edit.adding || state.edit.amounting)) && !state.form) renderOverlay();
+  // nor the restock sheet, whose date she may have just changed
+  if (!(state.edit && (state.edit.adding || state.edit.amounting)) && !state.form && !state.restockEdit) renderOverlay();
 }
 
 // ---------- events ----------
@@ -2845,6 +3139,7 @@ document.addEventListener('click', (ev) => {
   const act = ev.target.closest('[data-act]');
   if (!act || act.disabled) return;
   const a = act.dataset.act;
+  if (restockClick(a, act)) return;
   if (a === 'copy-code') { copyCode(); return; }
   if (a === 'sync-now') { syncNow(); return; }
   if (a === 'edit') {
