@@ -1128,10 +1128,17 @@ function tripBox(ed) {
           <button type="button" class="link-btn" data-act="trip-out">Sacar del viaje</button>
         </div>`;
   }
+  // A trip that ended before the purchase is no place for it: only trips still on or coming,
+  // plus a week after the end for charges that arrive late (bought before the trip is fine).
+  const e = state.data.entries.find((x) => x.id === ed.id);
+  const day = e && e.date ? e.date : todayIso();
+  const lateUntil = (end) => { const t = new Date(`${end}T12:00:00Z`); t.setUTCDate(t.getUTCDate() + 7); return t.toISOString().slice(0, 10); };
+  const open = trips.filter((t) => !t.end || lateUntil(t.end) >= day);
+  if (!open.length) return '';
   return `
         <div class="trip-box">
           <div class="pick-label">Agregar a un viaje</div>
-          <div class="pick-row">${trips.slice(0, 6).map((t) => `<button type="button" class="pick" data-act="trip-in" data-trip="${esc(t.id)}">${esc(t.name)}</button>`).join('')}</div>
+          <div class="pick-row">${open.slice(0, 6).map((t) => `<button type="button" class="pick" data-act="trip-in" data-trip="${esc(t.id)}">${esc(t.name)}</button>`).join('')}</div>
         </div>`;
 }
 
